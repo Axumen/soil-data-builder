@@ -113,8 +113,9 @@ borehole it found, with the files each one has:
 - **Include in the merged PDF** picks which file types go into `BH-X.pdf`. Every
   selected workbook is still exported to its own PDF either way; the ticks only
   decide what is combined. Untick **Merge…** to skip merging altogether.
-- **Cancel** exports nothing. The window remembers your choices until the app is
-  closed (boreholes you left out stay unticked; new ones start ticked).
+- **Cancel** (or Esc) exports nothing and forgets the ticks you changed. After an
+  **Export**, the window remembers your choices until the app is closed:
+  boreholes you left out stay unticked next time, newly found ones start ticked.
 - If nothing is found, the log says so and no window opens.
 
 On the command line the same choices are `--boreholes` (comma-separated BH ids,
