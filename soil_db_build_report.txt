@@ -1,0 +1,62 @@
+=== Discovered Excel files ===
+  BH-01  GSA   #1   BH-01 - GSA1.xlsx
+  BH-01  LLPL  #1   BH-01 - LLPL1.xlsx
+  BH-01  NMC   #1   BH-01 - NMC1.xlsx
+  BH-04  GSA   #1   BH-04 - GSA1.xlsx
+  BH-04  GSA   #2   BH-04 - GSA2.xlsx
+  BH-04  GSA   #3   BH-04 - GSA3.xlsx
+  BH-04  LLPL  #1   BH-04 - LLPL1.xlsx
+  BH-04  NMC   #1   BH-04 - NMC1.xlsx
+  included: GSA, LLPL, NMC
+
+=== Summary ===
+  boreholes         2
+  samples           29
+  NMC values        29
+  LL/PL/PI values   15  (8 numeric, 7 text e.g. NP)
+  GSA values        21
+  D10 / D50 values  21
+  classification    5 cohesive, 16 cohesionless
+  warnings          3 sample(s) flagged (!)
+  recalculated      8 workbook(s) read from an Excel-recalculated copy
+
+=== Values ordered by depth ===
+  sample depth (m)     NMC     LL     PL     PI Gravel   Sand  Fines     D10     D50 USCS  class        !
+  -------------------------------------------------------------------------------------------------------
+  [BH-01]
+  ss-1   0.55-1.00   29.18     NP     NP     NP   5.15  70.13  24.72   4.630   0.279 SM    cohesionless 
+  ss-2   1.55-2.00   27.29     NP     NP     NP   2.69  77.94  19.38   2.138   0.266 SM    cohesionless 
+  ss-3   2.55-3.00   67.91     NP     NP     NP   4.98  81.66  13.36   0.428   0.227 SM    cohesionless 
+  ss-4   4.05-4.50   33.64     NP     NP     NP  51.32  40.33   8.35   0.100   5.160 GP-GM cohesionless 
+  ss-5   5.55-6.00   34.62     NP     NP     NP  23.55  57.32  19.13   2.043   0.367 SM    cohesionless 
+  ss-6   7.05-7.50   30.64     NP     NP     NP  34.84  44.65  20.51   2.606   2.018 SM    cohesionless 
+  ss-7   8.55-9.00   43.64  38.66  29.16   9.50      -      -      -       -       - -                  
+  ss-8   10.05-10.50  64.42  44.99  32.92  12.07      -      -      -       -       - -                  
+  ss-9   11.50-11.95  46.38      -      -      -      -      -      -       -       - -                  
+  ss-10  13.05-13.50  50.00  39.70  31.51   8.19      -      -      -       -       - -                  
+  ss-11  14.55-15.00  53.84  45.49  32.87  12.62      -      -      -       -       - -                  
+  ss-12  16.05-16.50  46.55  42.27  27.43  14.84      -      -      -       -       - -                  
+  ss-13  17.55-18.00  53.52      -      -      -      -      -      -       -       - -                  
+  ss-15  22.50-22.95  24.94      -      -      -      -      -      -       -       - -                  
+
+  [BH-04]
+  ss-1   0.55-1.00   40.63  42.23  30.76  11.47   0.00  30.66  69.34  28.075   0.517 ML    cohesive     
+  ss-2   1.55-2.00   40.95      -      -      -   0.00  50.24  49.76  18.952   0.076 SM    cohesionless 
+  ss-3   2.55-3.00   33.90      -      -      -   9.51  59.91  30.58   7.920   0.164 SM    cohesionless !
+  ss-4   4.05-4.50   55.64  45.72  29.96  15.76   9.02  59.68  31.30   8.341   0.179 SM    cohesionless 
+  ss-5   5.55-6.00   30.56      -      -      -  35.72  48.49  15.78   0.948   0.954 SM    cohesionless 
+  ss-6   7.05-7.50   41.78      -      -      -  49.66  25.50  24.83   4.689   4.567 GM    cohesionless 
+  ss-7   10.05-10.50  22.65     NP     NP     NP  68.55  24.40   7.05   0.248   7.026 GP-GM cohesionless !
+  ss-8   10.05-10.50  34.58      -      -      -  53.47  27.95  18.58   1.836   5.845 GM    cohesionless 
+  ss-9   11.55-12.00  39.06      -      -      -  41.32  35.92  22.76   3.638   3.278 GM    cohesionless !
+  ss-10  13.05-13.50  46.81      -      -      -   0.00   0.00 100.00  38.130   2.391 ML    cohesive     
+  ss-11  14.55-15.00  52.21      -      -      -   1.68   7.42  90.90  35.577   1.690 ML    cohesive     
+  ss-12  16.05-16.50  44.09      -      -      -   0.00   0.00 100.00  38.130   2.391 ML    cohesive     
+  ss-13  17.55-18.00  44.28      -      -      -  33.02  17.77  49.21  18.660   0.093 GM    cohesionless 
+  ss-14  19.05-19.50  39.80  53.61  36.17  17.44   0.00   0.00 100.00  38.130   2.391 ML    cohesive     
+  ss-15  20.55-21.00  41.11      -      -      -  17.94  37.02  45.03  16.378   0.154 SM    cohesionless 
+
+  ! = conflict/warning flag; details are in the CSV 'notes' column.
+
+Wrote soil_investigation.db, schema.sql, soil_samples_by_depth.csv in:
+C:\Users\Acer\Desktop\AGES\SOIL INVESTIGATION\Soil Data

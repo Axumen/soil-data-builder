@@ -1,0 +1,660 @@
+# Soil Investigation — Relational Database (Excel lab values)
+
+A normalised SQLite database of the **natural moisture content (NMC)**, **Atterberg
+limits (LL / PL / PI)** and **grain-size analysis (gravel / sand / fines %)** values
+extracted from the lab Excel worksheets, keyed and ordered by depth.
+
+## Files produced
+
+| File | Purpose |
+|------|---------|
+| `SoilDBBuilder.exe` | **Standalone Windows app** — double-click to build. |
+| `app.py` | GUI entry point (source of the exe; also `--cli` mode). |
+| `soil_investigation.db` | The relational database (SQLite 3) — written to the output folder. |
+| `schema.sql` | The DDL — tables, indexes and the depth-ordered view (output folder). |
+| `soil_samples_by_depth.csv` | Flat export of the results, ordered by depth (output folder). |
+| `cell_map.csv` | field → source file / sheet / cell map, persisted for the CSV→GSA import (output folder). |
+| `boring_log_samples.csv` | **Separate product** — every SS / CS / UDS sample from the boring logs with its SPT N-values, USCS / consistency / description and interval; blank buffer row between boreholes. |
+| `boring_log.db` | **Separate product** — SQLite database of the boring-log samples (`boreholes` → `boring_log_samples`, view `v_boring_log`). |
+| `merged_soil_investigation.db` | **Separate product** — GSA merged with the boring logs: GSA index values **plus** N-values, coring recovery/RQD, UDS values and the SPT test depth (`v_merged`). |
+| `merged_samples_by_depth.csv` | Flat export of the merged build, ordered by depth. |
+| `build_database.py` | The engine: discovery + parsing + merge + build + import + boring-log extraction + merged build. |
+| `verify_db.py` | Quick sanity-check queries. |
+
+## Running the executable
+
+Double-click **`SoilDBBuilder.exe`**. The window has a shared header, **one tab per
+job**, and a shared log pane:
+
+```
+  Search folder  [ ................................ ] [Browse…]      ┐ shared
+  Output folder  [ ................................ ] [Browse…]      ┘ by all
+  ┌────────────┬──────────────┬──────────────┬───────────────────┐
+  │ Database   │ Export PDF   │ Boring Log   │ Import → GSA      │
+  └────────────┴──────────────┴──────────────┴───────────────────┘
+  log pane  (full width; scrolls sideways so wide tables keep their columns)
+  Ready                                          [ Open Output Folder ]
+```
+
+- **Search folder** / **Output folder** — shared by all four tabs, so an inactive
+  tab can never be hiding a stale path. Output defaults to `<exe folder>/Soil Data`
+  and is created automatically.
+- **Database** — the `NMC` / `LLPL` / `GSA` include checkboxes (all on by default)
+  plus **Build Database**.
+- **Export PDF** — **Merge per borehole** (on by default) and **Export PDF**.
+- **Boring Log** — two independent actions: **Extract Boring Log N-Values** and
+  **Merge Boring Log with GSA** (see the merged-build section below).
+- **Import → GSA** — the **CSV source** switch (plain / merged build), **Dry run**,
+  the **Show** filters, and **Update GSA from CSV**.
+
+Each tab carries only the controls its own action uses, so `Dry run` can't be
+mistaken for a build option and the `Include` checkboxes can't be mistaken for
+something the PDF export honours. The log pane sits outside the tabs on purpose:
+a report survives a tab switch, and the import tab's **live filter** keeps
+re-rendering the same report in place (no re-run).
+
+It searches the search folder **and one level of subfolders**, then writes
+`soil_investigation.db`, `schema.sql`, `soil_samples_by_depth.csv` and `cell_map.csv`
+(and any exported PDFs) into the **output folder**. Drop the exe next to (or one
+folder above) your Excel files and run it.
+
+Headless run (also honours the include and output options):
+
+```
+SoilDBBuilder.exe --cli                          # build all tests -> .\Soil Data
+SoilDBBuilder.exe --cli --include NMC,GSA        # build only NMC + GSA
+SoilDBBuilder.exe --cli --out "D:\results"       # custom output folder
+SoilDBBuilder.exe --cli --export-pdf             # export PDFs only (no build)
+SoilDBBuilder.exe --cli --apply-csv              # push edited CSV back into GSA workbooks
+SoilDBBuilder.exe --cli --apply-csv --dry-run    # preview only (writes nothing)
+SoilDBBuilder.exe --cli --apply-csv --show all   # list every cell, not just changes
+SoilDBBuilder.exe --cli --boring-log             # extract the boring-log SPT N-values only
+SoilDBBuilder.exe --cli --merge-gsa              # merge GSA + boring logs (merged_*.db / .csv)
+```
+
+## PDF export
+
+The **Export PDF** button (or `--export-pdf`) converts workbooks to PDF **into the
+output folder**, using the locally installed Microsoft Excel:
+
+- `BH-X - Boring Log.xlsx` → **all sheets** are exported
+  (e.g. `BH-01 - Boring Log.pdf`)
+- `BH-X - GSA<n>.xlsx` → **only the `GRAPH` sheet** is exported
+  (e.g. `BH-01 - GSA1.pdf`)
+
+Other workbooks (NMC, LLPL, …) are ignored by the export.
+
+### Merging per borehole
+
+After exporting, the PDFs belonging to the **same borehole** (same folder **and**
+same BH id) are combined into one file, `BH-X.pdf`, **boring log first, then
+GSA1, GSA2, …** in numeric order:
+
+```
+exported  BH-1 - BORING LOG.xlsx   (all sheets)        -> BH-1 - BORING LOG.pdf   (3 pages)
+exported  BH-01 - GSA1.xlsx        (GRAPH sheet only)  -> BH-01 - GSA1.pdf        (1 page)
+merged 2 PDF(s) -> BH-01.pdf  (4 pages: BH-1 - BORING LOG.pdf, BH-01 - GSA1.pdf)
+BH-02: 1 PDF - nothing to merge
+```
+
+- The **individual PDFs are kept** alongside the merged one, so you still have the
+  GSA `GRAPH` sheet on its own.
+- A borehole with only **one** workbook has nothing to merge, so no `BH-X.pdf` is
+  written for it.
+- If the same BH id appears in **two different folders**, the merged name is
+  disambiguated with the folder name (`BH-01 (Folder).pdf`) rather than silently
+  merging two projects together.
+- Untick **Merge per borehole** on the Export PDF tab (or pass `--no-merge-pdf` on
+  the CLI) to keep only the individual PDFs.
+
+Merging uses `pypdf` (pure Python, bundled into the exe). It is only invoked for the
+merge step; if the library is somehow missing the individual PDFs are still produced
+and the report says `MERGE FAILED`.
+
+## CSV → GSA import (Update GSA from CSV)
+
+The reverse of the build: edit `soil_samples_by_depth.csv`, then push your changes
+back into the GSA workbooks. Only the **GSA `GRAPH` sheet's `INDEX PROPERTY TESTS`
+table** is written, and updated copies are saved into **`<output folder>\Updated\`**
+with the same file names (originals are never touched).
+
+**Which CSV it reads.** The Import tab has a **CSV source** switch:
+
+| Choice | Reads | Use when |
+|---|---|---|
+| *plain build* (default) | `soil_samples_by_depth.csv` | pushing the NMC / LLPL lab values into GSA — this is the one that actually **changes** GSA, because it merges workbooks whose values GSA may not hold |
+| *merged build* | `merged_samples_by_depth.csv` | pushing **edits you made in the merged file**. Its `nmc_pct` / `ll` / `pl` / `pi` / `uscs` / `description` come *from* GSA, so an unedited merged CSV writes nothing — it is only useful once you change something |
+
+Both files carry every writable column, so neither needs converting; the import
+matches samples by `borehole_id` + `sample_code` and ignores any row that has no
+matching GSA index entry (so the merged CSV's `cs-*`, `uds-*` and boring-log-only
+samples are simply skipped — rows are never added). On the CLI, point `--csv` at
+either file.
+
+Workflow:
+
+1. **Build Database** (or **Merge Boring Log with GSA**) → produces the CSV (and
+   `cell_map.csv`) in the output folder.
+2. Edit the CSV. The writable columns are:
+
+   | CSV column | GSA `GRAPH` cell |
+   |---|---|
+   | `depth_from_m` + `depth_to_m` | `DEPTH (m)` — combined as `x.xx-y.yy` (always 2 dp), or `x.xx` when the source only records the top of the interval |
+   | `nmc_pct` | `Water Content` |
+   | `ll` / `pl` / `pi` | `LL` / `PL` / `PI` |
+   | `uscs` | `USCS` |
+   | `description` | `DESCRIPTION` |
+
+3. **Update GSA from CSV** (tick **Dry run** to preview first).
+
+Rules: samples are matched by borehole + sample name and rows are never added; a
+blank CSV cell clears the cell; `NP`, `-`, `*`, `insufficient sample`, `no recovery`,
+`no penetration`, `visual description only` are written as text; numbers keep the
+decimal places you wrote
+(`12` → `12`, `12.00` → `12.00`). Everything else in the workbook (SHT A/B, charts,
+Gravel/Sand/Fines, formatting) is left untouched. To rebuild/export from the
+corrected data, point the **Search folder** at `Soil Data\Updated`.
+
+Only **changed** cells are written, and a value counts as changed only when it really
+differs at the precision written in the CSV — the workbook usually holds more decimals
+than the rounded CSV, and that is **not** treated as a change (so editing one number
+reports exactly one change). Any target cell that holds a formula is marked
+**`[formula]`** in the report — so a formula is only replaced when you actually change
+that value (in these workbooks the `DEPTH (m)` cell is usually a formula such as
+`='SHT A'!E16`).
+
+### Filtering the report (live)
+
+The import is run **once** and the full result is kept; the **Show** checkboxes next to
+the button then filter the *displayed* report instantly — ticking/unticking them does
+**not** run the import again.
+
+| Checkbox | Lists |
+|----------|-------|
+| `changed` *(on)* | cells whose value differs |
+| `cleared` *(on)* | cells blanked |
+| `skipped` *(on)* | cells that couldn't be written |
+| `unchanged` *(off)* | cells that matched |
+
+Unchanged cells and files with nothing to show are hidden by default. Every run ends
+with a totals block, e.g.
+
+```
+=== Summary ===
+  files      26 processed, 3 with changes
+  changed    21
+  cleared    0
+  skipped    0
+  unchanged  480
+```
+
+On the CLI (`soil_db_apply_report.txt`) `--show` accepts `changes` (default), `all`, or
+a comma-separated list, e.g. `--show changed,cleared`.
+
+## Boring-log extraction (SPT N-values)
+
+**`Extract Boring Log N-Values`** (or `--cli --boring-log`) is a **separate product**.
+It reads only `BH-X - Boring Log.xlsx` workbooks and writes its own
+`boring_log_samples.csv` + `boring_log.db`. It is never merged with the
+NMC / LLPL / GSA database, so nothing here can conflict with a lab value.
+
+A boring log keeps its machine-readable data in **three hidden blocks that share
+one header row** (found by locating the `SPT ID` label):
+
+```
+SPT     : DEPTH | SPT ID | RAW N VALUE | Ce | Round off | MC | LL | PL
+CORING  : Recovery | RQD | DEPTH | CORING ID
+UDS     : DEPTH | UDS ID | MC | LL | PL
+```
+
+- `n_raw` ← **RAW N VALUE** (the typed blow count)
+- `n_corrected` ← **Round off** = raw N × Ce, rounded — i.e. the corrected N
+- `recovery_pct` / `rqd_pct` ← the coring block (CS samples)
+- `test_depth_m` ← the hidden block's depth; `depth_from_m`/`depth_to_m` ← the
+  interval drawn on the log, e.g. `(0.55-1.00 m)`, matched to the same sample id
+- `uscs`, `consistency`, `description` ← the **drawn log** (see below)
+
+Columns are located **by header label, not by column letter**, so a template that
+shifts a column keeps working. `Ce` is not needed directly: `Round off` is taken
+from the sheet after recalculation.
+
+### Drawn-log fields (this product only)
+
+The drawn log sits to the left of the hidden blocks and is located by its data, not
+by letter: the interval column holds the `(0.55-1.00 m)` cells and the id column holds
+`ss-N` / `cs-N` / `uds-N`. `USCS` and `consistency` sit two and one column right of the
+id; the description is one column left.
+
+A description — and a second USCS or consistency — **spills onto the rows below until
+the next sample id**, so those rows are joined:
+
+| Field | Rule | Example |
+|---|---|---|
+| `description` | joined text of the description cells, `(Rec: …)` notes excluded | `Gray, poorly graded GRAVEL with ` + `silt and sand, non-plastic` |
+| `consistency` | distinct words joined with ` / ` | `Med / Dense` |
+| `uscs` | distinct symbols joined with `-` | `GP` + `GM` → `GP-GM` |
+
+These three are **only** produced by this product. The merged build does not use
+them — there GSA is the sole source of USCS and description.
+
+**SS / CS / UDS are all listed.** Two traps are handled for you:
+
+- the UDS block ships with every `uds-N` id **pre-typed as a blank template** —
+  a UDS row only counts once it has a depth or some data, and the ignored count
+  is reported in the run log;
+- a workbook can contain **leftover rows from blank template pages** (duplicate
+  sample ids at meaningless depths) — only the first occurrence that actually
+  carries a description is kept.
+
+The CSV is ordered **by borehole, then depth**, with a **blank buffer row between
+boreholes**:
+
+```
+borehole_id,sample_code,sample_type,sample_number,test_depth_m,depth_from_m,depth_to_m,n_raw,n_corrected,recovery_pct,rqd_pct,uds_mc_pct,uds_ll,uds_pl,uscs,consistency,description,source_file
+BH-01,ss-1,SS,1,0.5,0.55,1.0,7,9,,,,,,SM,Loose,"Gray, silty SAND, non-plastic",\...\BH-1 - BORING LOG.xlsx
+BH-01,ss-2,SS,2,1.5,1.55,2.0,8,10,,,,,,SM,Loose,"Gray, silty SAND, non-plastic",\...\BH-1 - BORING LOG.xlsx
+...
+BH-01,ss-4,SS,4,4.1,4.05,4.5,32,40,,,,,,GP-GM,Dense,"Gray, poorly graded GRAVEL with silt and sand, non-plastic",\...\BH-1 - BORING LOG.xlsx
+BH-01,cs-1,CS,1,18.5,18.05,19.5,,,38,7,,,,,,\...\BH-1 - BORING LOG.xlsx
+
+BH-02,ss-1,SS,1,0.5,0.55,1.0,3,4,,,,,,ML,Soft,"Gray, sandy SILT",\...\BH-2 - BORING LOG.xlsx
+```
+
+The database mirrors the CSV (view `v_boring_log`, same ordering):
+
+```sql
+SELECT sample_code, test_depth_m, n_raw, n_corrected, uscs, consistency
+FROM v_boring_log WHERE borehole_id = 'BH-01' AND n_raw IS NOT NULL;
+```
+
+## Merged build: GSA + boring log
+
+**`Merge Boring Log with GSA`** (or `--cli --merge-gsa`) is a third, separate product:
+`merged_soil_investigation.db` + `merged_samples_by_depth.csv`. It reads the **GSA
+workbooks and the boring logs, and nothing else** — no NMC / LLPL workbooks.
+
+| Field group | Source |
+|---|---|
+| `nmc_pct`, `ll`, `pl`, `pi`, `uscs`, `description`, gravel/sand/fines, D-values, `cu`, `cc`, `main_classification` | **GSA only** (index property table + `SHT A`/`SHT B`) |
+| `n_raw`, `n_corrected`, `recovery_pct`, `rqd_pct`, `test_depth_m` | **boring log only** |
+| `nmc_pct`, `ll`, `pl`, `pi` **for UDS samples** | the boring log's UDS block fills these when GSA has no row (they are the same measurements — see the note on `uds_*` below) |
+
+The sample list is the **union** of both sources, so samples with N-values but no GSA
+row (e.g. `BH-01 ss-7`…`ss-15`) are included, as are `cs` and `uds` samples. **GSA wins
+wherever the two overlap** — in practice only the depth, and its interval is used; the
+boring log's interval is a fallback for samples GSA does not have.
+
+`test_depth_m` is a genuinely new column: GSA has no equivalent concept, and it differs
+from the sampled interval (`ss-1`: test depth **0.50 m** vs interval **0.55-1.00 m**).
+
+The drawn log's `uscs` / `description` / `consistency` are **deliberately not merged** —
+GSA is the sole source for those, so a sample without GSA data shows blank USCS and
+class rather than silently borrowing the log's value.
+
+### `consistency` (derived, not read)
+
+Because the drawn log is not used in the merge, the merged table carries a
+**derived** `consistency`, computed from the GSA classification plus the corrected
+N-value — **SS and UDS samples only** (`CS` coring samples are always blank). It
+needs both inputs, so a sample with an N-value but no GSA row stays blank.
+
+| Classification | Corrected N | Consistency |
+|---|---|---|
+| cohesionless | ≤ 3 | Very loose |
+| | 4 – 10 | Loose |
+| | 11 – 30 | Medium dense |
+| | 31 – 50 | Dense |
+| | > 50 | Very dense |
+| cohesive | ≤ 1 | Very soft |
+| | 2 – 4 | Soft |
+| | 5 – 8 | Medium stiff |
+| | 9 – 15 | Stiff |
+| | 16 – 30 | Very stiff |
+| | > 30 | Hard |
+
+These are the standard Terzaghi & Peck ranges, and the bounds are **inclusive upper
+limits** — which is what the boring logs themselves use (cohesionless `N = 10` is
+still *Loose*; cohesive `N = 4` is still *Soft*). The table reproduces the drawn
+logs' own consistency descriptions on **35 of 35** samples across both test
+workbooks, with zero differences.
+
+### Column order
+
+```
+borehole_id, sample_code, sample_type, sample_number,
+depth_from_m, depth_to_m, test_depth_m,
+n_raw, n_corrected, consistency,
+nmc_pct, ll, pl, pi, uscs, description,
+gravel_pct, sand_pct, fines_pct,
+d10_mm, d30_mm, d50_mm, d60_mm, cu, cc,
+main_classification, recovery_pct, rqd_pct,
+notes
+```
+
+29 columns, and **`merged_samples_by_depth.csv` and `SELECT * FROM v_merged` are in
+exactly this order**.
+
+So the SPT block (`test_depth`, `n_raw`, `n_corrected`, `consistency`) sits together
+near the top, and `USCS` + `description` follow `pi`. `recovery_pct` / `rqd_pct` /
+`notes` stay at the end — coring data is a different block from SPT.
+
+There are **no `uds_*` columns**. A UDS sample's own moisture content, LL and PL are
+the *same measurements* as the GSA index table's water content / LL / PL, so they
+share those columns (`nmc_pct`, `ll`, `pl`, with `pi` derived as `ll − pl`). GSA still
+wins if it ever holds a value for that sample — which it never does in practice,
+since UDS samples have no GSA row. The standalone boring-log product keeps its
+`uds_mc_pct` / `uds_ll` / `uds_pl` columns, because it has no `nmc_pct` / `ll` / `pl`
+of its own.
+
+The **main build's** CSV uses the same `pi → uscs → description` order; it has no
+SPT columns. Reordering is safe for the write-back because `_read_csv_raw` reads by
+**header name**, not position.
+
+```sql
+-- N-values beside the GSA index values
+SELECT sample_code, nmc_pct, uscs, d10_mm, cu, test_depth_m, n_raw, n_corrected
+FROM v_merged WHERE borehole_id = 'BH-01';
+
+-- coring samples (GSA has no cs/uds rows at all)
+SELECT sample_code, depth_from_m, test_depth_m, recovery_pct, rqd_pct
+FROM v_merged WHERE sample_type = 'CS';
+```
+
+Because GSA's index table currently carries `LL` for only a handful of rows, a merged
+database built from unfilled templates will show blank `ll`/`pl`/`pi`. That is a
+data-entry state, not a parser gap: fill the index property table and the values are
+extracted.
+
+## Report layout (aligned columns)
+
+Every table printed to the log pane (build, boring-log, import) is laid out by a
+single `format_table()` helper that **measures each column from the data** and then
+pads it. Column widths are never hand-picked, which is what used to break:
+
+```
+BEFORE  ('%-10s' does not truncate, so an 11-char depth shifted everything right)
+  ss-7   8.55-9.00   43.64  38.66
+  ss-8   10.05-10.50  64.42  44.99     <- +1 character, and every later column too
+
+AFTER
+  ss-7   8.55-9.00   43.64  38.66
+  ss-8   10.05-10.50 64.42  44.99
+```
+
+Adding a column therefore cannot misalign the table — the widths re-measure
+themselves.
+
+**Long LL/PL/PI tokens are shown shortened** so a wide value can't stretch the
+table. This is display only; the CSV and database keep the full text:
+
+| Stored value (CSV / DB) | Shown in the report |
+|---|---|
+| `insufficient sample` (any case) | `Ins` |
+| `no recovery` (any case) | `No Rec` |
+| `no penetration` (any case) | `No Pen` |
+| `visual description only` (any case) | `Vis Desc` |
+| `NP`, `*`, numbers, `-` | unchanged |
+
+The abbreviation match is case-insensitive, so it works whether the sheet says
+`No Recovery` or `NO RECOVERY` — the CSV keeps the original casing either way.
+
+Any value that still exceeds its column cap (e.g. a long description in the import
+diff) is clipped with `…`. The log pane uses `wrap="none"` with a horizontal
+scrollbar, so a wide table scrolls sideways instead of soft-wrapping and
+destroying the columns.
+
+## File discovery
+
+Searches the workspace **and one level of subfolders** for `*.xlsx` files matching:
+
+```
+{BH id}-{number1} - {Test id}{number}.xlsx      e.g.  BH-01 - NMC1.xlsx
+```
+
+- `{number1}` is the borehole number and may be zero-padded (`01`) or not (`1`);
+  it is normalised, so `BH-1` and `BH-01` both become `BH-01`.
+- The separator around the middle ` - ` is optional (a plain `-` also works).
+- Recognised tests: `NMC`, `LLPL`, `GSA`.
+- Borehole numbers do **not** have to be contiguous (`BH-01`, `BH-04`, `BH-09`, …),
+  and the **folder name is irrelevant** — only the file name is matched.
+
+## Formula recalculation (important)
+
+Many lab workbooks are saved by tools that write formulas **without computing them**,
+so the values cached in the file are stale (e.g. a `SAMPLE NAME` built with
+`CONCAT("ss-", n)` reads as just `ss-`). Before reading, the tool therefore opens each
+workbook in **Excel**, recalculates it, and reads a recalculated copy (cached in the
+temp folder by path + modified-time).
+
+- First run is slower (Excel opens each workbook); **later runs reuse the cache** and
+  are fast. Changing a workbook invalidates its cached copy automatically.
+- If Excel isn't available the tool falls back to the file's cached values (the old
+  behaviour), so files with stale caches may come back incomplete.
+
+## Sources & extracted values
+
+| Test id | Sheet(s) | Values extracted |
+|---------|----------|------------------|
+| `NMC`   | `nmc`    | `nmc_pct` (natural moisture content, %) + depth |
+| `LLPL`  | `Data`   | `ll` (flow-curve), `pl` (average of two trials); `pi` = LL − PL |
+| `GSA`   | `GRAPH` (INDEX PROPERTY TESTS table) + `SHT A`/`SHT B` | `gravel_pct`, `sand_pct`, `fines_pct`, `uscs`, `description`, `main_classification`, plus water content and LL/PL/PI from the index table; `d10_mm`, `d30_mm`, `d50_mm`, `d60_mm`, `cu`, `cc` computed from the sieve sheets (falls back to the sieve sheets for everything if the index table is absent) |
+
+**`main_classification`** is derived from the **capitalized (main) soil word** in the
+description: `SAND` / `GRAVEL` → `cohesionless`; `SILT` / `CLAY` → `cohesive`
+(e.g. `"Gray, silty SAND, non-plastic"` → cohesionless).
+
+The **`ll`, `pl`, `pi` columns hold a number, or the literal text written in the
+table**: `NP`, `insufficient sample`, `no recovery`, `no penetration`,
+`visual description only`, or the marker `*`. A `-` in the source (decided: not
+tested) is written literally as `-`; a true blank is kept empty (still undecided /
+may be tested later).
+
+Matching is **case-insensitive**, but the stored value keeps **the case written in
+the sheet** — `Visual Description Only` stays `Visual Description Only`, `No
+Recovery` stays `No Recovery`. Only runs of whitespace are collapsed. (`NP` is the
+one canonical form: any case becomes `NP`.) The report still shortens them for
+display, so casing never affects the abbreviations.
+
+**Validation:** those are the only accepted LL/PL/PI values (plus blank and `-`).
+Any other text found in an LL/PL/PI cell is **rejected** — it is not written to the
+column, and it is reported in the `notes` column as `unaccepted value` so you can
+review it.
+
+**LL / PL / PI are copied, never recomputed.** Each cell keeps what the sheet says —
+including a *text* PI such as `Visual Description Only`, which is not blanked and not
+replaced by an arithmetic PI.
+
+In the **merge with GSA** build (and only there), when **all three are numbers** the
+arithmetic is checked; a disagreement is flagged in `notes` rather than silently
+corrected, and the reported value wins:
+
+```
+PI 15 does not match LL-PL (42.5 - 30.1 = 12.4); kept the reported value
+```
+
+That note sets the `!` warning flag for the sample. The flag is deliberately **not**
+applied by the plain **Build Database**, whose merge rules are different — there the
+LLPL workbook may legitimately supply a numeric PI. The LLPL workbook has no PI cell
+of its own, so PI from that source is derived as `LL − PL`.
+
+A long phrase may be **split across the three cells** (`No` in LL, `Recovery` in PL)
+— the parts are joined, matched as one phrase, and stored in `ll` with each part's
+own casing (`No Recovery`, or `NO RECOVERY` if that's how it was typed). The `*`
+marker is kept **in its own column**, so a `*` in all three cells stays in all three.
+
+### `*` and `-` in the other GSA index cells
+
+The markers are **not limited to LL/PL/PI**. The GSA index table's **water content**
+and **gravel / sand / fines** cells can carry `*` or `-` too, and `USCS` can carry
+either as well. All of them are now read and written straight through:
+
+| Cell | `*` | `-` |
+|---|---|---|
+| `nmc_pct` (water content) | stored as `*` | stored as `-` |
+| `gravel_pct` / `sand_pct` / `fines_pct` | stored as `*` | stored as `-` |
+| `uscs` | stored as `*` | stored as `-` |
+
+Previously the numeric ones were silently dropped: `to_float('-')` returns `None`
+(it is in the "no value" list) and `to_float('*')` raises, so both became a blank —
+indistinguishable from "not tested yet". `_num_or_marker()` now preserves the marker
+while still discarding genuine Excel errors (`#DIV/0!`, `#VALUE!`, `#NUM!`).
+
+A marker is stored **as text**, so a numeric `WHERE nmc_pct > 50` needs the same
+guard as the Cu/Cc columns:
+`AND typeof(nmc_pct) IN ('real','integer')`.
+
+## Gradation: D-values, Cu and Cc (computed, not read from the template)
+
+`D10`, `D30`, `D50`, `D60` are **interpolated log-linearly** from the measured
+`(diameter, % passing)` series in `SHT A` / `SHT B`, and `Cu = D60/D10`,
+`Cc = D30²/(D10·D60)` are derived from them.
+
+**The template's own formulas are deliberately not used.** They fit a *single*
+straight line between only the coarsest and finest sieves and then evaluate it
+wherever asked — extrapolating with no limit. On a curved gradation that produces
+impossible answers. For `BH-01` `ss-1` the template reports `D10 = 4.63 mm` even
+though **94.85 % passes the #4**, which forces `D10 > D50` and `Cu < 1`. Across the
+27 GSA files, 158 of 162 template `Cu` cells were below 1 — which cannot happen,
+since `Cu = D60/D10 ≥ 1` by definition.
+
+**The rule** (`_GSA_D_TOL = 2` percentage points):
+
+| Passing at the finest sieve | Action |
+|---|---|
+| `#200 < 10 %` | **interpolate** (10 % passing is bracketed by measured points) |
+| `#200` 10–12 % | **extrapolate** — a small, tolerated overshoot |
+| `#200 > 12 %` | **refuse** — D10, Cu and Cc all become `-` |
+
+**When D10 cannot be placed, Cu and Cc are not calculated either.** Everything is
+written as the literal `-`, which stays distinct from blank:
+
+| Value | Meaning |
+|---|---|
+| a number | computed from the measured gradation |
+| `-` | deliberately **not calculable** (would need extrapolation past the data) |
+| *(blank)* | not analysed — no sieve data at all |
+
+A `-` is **never accompanied by a note** — the dash in the column is the whole
+message, so the `!` warning flag stays reserved for real conflicts. The run summary
+carries the count instead, e.g. `Cu / Cc values 2 (19 sample(s) show '-' ...)`.
+
+`Cu`/`Cc` are **not** in the CSV→GSA write-back: they are formula cells in the
+template, and writing them back would replace the formula with a static number.
+
+> **Querying:** SQLite sorts text *above* numbers, so `WHERE cu > 1` also matches the
+> `-` rows. Guard numeric comparisons with
+> `AND typeof(cu) IN ('real','integer')` — see the example queries below.
+
+A populated **hydrometer** block below `#200` joins the same series automatically, so
+samples currently refused become computable once you fill it in.
+
+## Merging & conflicts
+
+A sample can appear in several files. Values are merged per sample with these rules:
+
+1. **A real (numeric) value wins over a missing value / text token** (e.g. a moisture
+   number beats an `NP`/`no recovery` token in the same column).
+2. **On a value conflict, GSA wins** (e.g. if GSA and NMC report different depths,
+   the GSA depth is kept).
+3. Every conflict is recorded in the **`notes`** column (depth mismatch or differing
+   duplicate values).
+
+## Schema (normalised: boreholes → samples → index_properties)
+
+```
+boreholes 1 ──── n samples 1 ──── 1 index_properties
+```
+
+- **`boreholes`** — `borehole_id` (PK, zero-padded) and `source_file`.
+- **`samples`** — one row per sample: `sample_code` (`ss-1`…), `sample_type`
+  (`SS`/`CS`/`UDS`), `sample_number`, `depth_from_m`, `depth_to_m`.
+- **`index_properties`** — `nmc_pct`, `ll`, `pl`, `pi`, `uscs`, `description`,
+  `gravel_pct`, `sand_pct`, `fines_pct`, `d10_mm`, `d30_mm`, `d50_mm`, `d60_mm`,
+  `cu`, `cc` (number or `-`), `main_classification`, `notes`, and per-test
+  `*_source` columns.
+
+## Ordering
+
+The view and CSV order by `borehole_id`, then `depth_from_m`, `depth_to_m`,
+`sample_number` (samples with no depth sort last).
+
+## Example queries
+
+```sql
+SELECT * FROM v_index_properties;                 -- everything, ordered by depth
+
+-- GSA summary per sample
+SELECT sample_code, gravel_pct, sand_pct, fines_pct, d10_mm, d30_mm, d50_mm, d60_mm
+FROM v_index_properties WHERE gravel_pct IS NOT NULL;
+
+-- Cu / Cc, always guarding numeric comparisons (text '-' sorts ABOVE numbers)
+SELECT sample_code, d10_mm, d30_mm, d60_mm, cu, cc
+FROM v_index_properties
+WHERE typeof(cu) IN ('real','integer') AND cu > 1;
+
+-- samples where Cu / Cc could not be placed (shown as '-')
+SELECT sample_code, fines_pct, d10_mm, cu, cc
+FROM v_index_properties WHERE cu = '-';
+
+-- samples with no gradation data at all (blank, i.e. never analysed)
+SELECT sample_code, d10_mm, cu FROM v_index_properties WHERE cu IS NULL;
+
+-- cohesive vs cohesionless
+SELECT sample_code, main_classification, description
+FROM v_index_properties WHERE main_classification IS NOT NULL;
+
+-- non-plastic / no-data samples (NP in the LL/PL/PI columns)
+SELECT sample_code, ll, pl, pi FROM v_index_properties WHERE ll = 'NP';
+
+-- any merge conflicts
+SELECT sample_code, notes FROM v_index_properties WHERE notes IS NOT NULL;
+```
+
+## Extracted values (depth order, BH-01)
+
+| sample | depth (m) | NMC % | LL | PL | PI | gravel % | sand % | fines % | D10 | D50 | Cu | Cc | class |
+|--------|-----------|-------|------|------|------|----------|--------|---------|-----|-----|----|----|-------|
+| ss-1   | 0.55–1.00 | 29.18 | NP | NP | NP | 5.15 | 70.13 | 24.72 | – | 0.279 | – | – | cohesionless |
+| ss-2   | 1.55–2.00 | 27.29 | NP | NP | NP | 2.69 | 77.94 | 19.38 | – | 0.266 | – | – | cohesionless |
+| ss-3   | 2.55–3.00 | 67.91 | NP | NP | NP | 4.98 | 81.66 | 13.36 | – | 0.227 | – | – | cohesionless |
+| ss-4   | 4.05–4.50 | 33.64 | NP | NP | NP | 51.32 | 40.33 | 8.35 | 0.100 | 5.160 | 95.790 | 0.111 | cohesionless |
+| ss-5   | 5.55–6.00 | 34.62 | NP | NP | NP | 23.55 | 57.32 | 19.13 | – | 0.367 | – | – | cohesionless |
+| ss-6   | 7.05–7.50 | 30.64 | NP | NP | NP | 34.84 | 44.65 | 20.51 | – | 2.018 | – | – | cohesionless |
+| ss-7   | 8.55–9.00 | 43.64 | 38.66 | 29.16 | 9.50 | – | – | – | – | – | – | – | – |
+| ss-8   | 10.05–10.50 | 64.42 | 44.99 | 32.92 | 12.07 | – | – | – | – | – | – | – | – |
+| ss-9   | 11.50–11.95 | 46.38 | – | – | – | – | – | – | – | – | – | – | – |
+| ss-10  | 13.05–13.50 | 50.00 | 39.70 | 31.51 | 8.19 | – | – | – | – | – | – | – | – |
+| ss-11  | 14.55–15.00 | 53.84 | 45.49 | 32.87 | 12.62 | – | – | – | – | – | – | – | – |
+| ss-12  | 16.05–16.50 | 46.55 | 42.27 | 27.43 | 14.84 | – | – | – | – | – | – | – | – |
+| ss-13  | 17.55–18.00 | 53.52 | – | – | – | – | – | – | – | – | – | – | – |
+| ss-15  | 22.50–22.95 | 24.94 | – | – | – | – | – | – | – | – | – | – | – |
+
+`ss-1`…`ss-6` are **non-plastic** — the GSA index table has `NP` in LL/PL/PI, written
+literally into the `ll`/`pl`/`pi` columns — and **cohesionless** (SAND/GRAVEL).
+
+Note the `D10` column: `ss-1`…`ss-3` and `ss-5`…`ss-6` show `-` because their `#200`
+passing (24.72 %, 19.38 %, 13.36 %, 19.13 %, 20.51 %) is above the 12 % limit, so
+10 % passing lies beyond the measured sieves. The old output printed **4.630**,
+**2.138**, **0.428**, **2.043** there — extrapolated values that put `D10` above
+`D50`, which is impossible. Only `ss-4` (8.35 % passing the `#200`) can be
+interpolated, and it is the only sample here with a `Cu`/`Cc`.
+
+A dash in `D10`/`Cu`/`Cc` is `-` = *deliberately not calculable*; a blank would mean
+*never analysed*. Samples with no sieve data at all (`ss-7` onward) are blank.
+
+## Expanding for future tests
+
+Add a sample row, then its index-properties row — no table changes needed:
+
+```sql
+INSERT INTO samples (borehole_id, sample_code, sample_type, sample_number,
+                     depth_from_m, depth_to_m)
+VALUES ('BH-01', 'uds-1', 'UDS', 1, 6.50, 7.00);
+
+INSERT INTO index_properties (sample_id, nmc_pct, ll, pl, pi)
+VALUES ((SELECT sample_id FROM samples WHERE sample_code='uds-1'),
+        41.2, 52, 24, 28);
+```
+
+Re-run `build_database.py` (or the exe) to rebuild from scratch after dropping new
+workbooks into the workspace.
