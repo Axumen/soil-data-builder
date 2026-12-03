@@ -47,3 +47,16 @@ pyinstaller SoilDBBuilder.spec
 
 The result is `dist\SoilDBBuilder.exe`, a single windowed executable. Build it on
 Windows: PyInstaller does not cross-compile.
+
+## Releases
+
+Publishing a GitHub release builds the exe automatically. The **Build Windows exe**
+workflow (`.github/workflows/build-exe.yml`) compiles `SoilDBBuilder.exe` from the
+release's tag on a Windows runner, checks that every `--cli` mode runs, and attaches
+the exe and its `.sha256` checksum to the release a few minutes after publishing.
+
+It can also be run by hand from the **Actions** tab (**Run workflow**); the exe is
+then kept as a downloadable workflow artifact for 30 days instead.
+
+The newest release's exe is always at
+<https://github.com/Axumen/soil-data-builder/releases/latest/download/SoilDBBuilder.exe>.
