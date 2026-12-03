@@ -9,7 +9,10 @@ Run with --cli     -> builds headlessly and writes a report file (for automation
 Run --cli --export-pdf -> exports boring-log (all sheets) and GSA (GRAPH sheet
                        only) workbooks to PDF instead of building, then merges each
                        borehole's PDFs into 'BH-X.pdf' (boring log first). Pass
-                       --no-merge-pdf to keep only the individual PDFs.
+                       --no-merge-pdf to keep only the individual PDFs,
+                       --boreholes BH-01,BH-07 to export only those boreholes, and
+                       --merge-include boring,gsa to choose what the merged PDFs hold.
+                       (In the GUI, Export PDF... asks for the same choices.)
 Run --cli --apply-csv  -> pushes the edited CSV back into the GSA workbooks
                        (optional: --dry-run, --csv <path>, --out <folder>).
 In the GUI the **Boring Log** tab has two independent actions:
@@ -75,6 +78,19 @@ def _parse_show(argv):
     return "changes"
 
 
+def _parse_list(argv, flag):
+    """Comma-separated values of '--flag a,b' or '--flag=a,b'; None if absent."""
+    for i, a in enumerate(argv):
+        if a == flag and i + 1 < len(argv):
+            value = argv[i + 1]
+        elif a.startswith(flag + "="):
+            value = a.split("=", 1)[1]
+        else:
+            continue
+        return [t.strip() for t in value.split(",") if t.strip()]
+    return None
+
+
 def _cli():
     args = sys.argv[1:]
     base = bd.get_base_dir()
@@ -93,7 +109,9 @@ def _cli():
         report_path = os.path.join(base, "soil_db_apply_report.txt")
         db_path = None
     elif "--export-pdf" in args:
-        text = bd.export_pdf(out_dir=out_dir, merge="--no-merge-pdf" not in args)
+        text = bd.export_pdf(out_dir=out_dir, merge="--no-merge-pdf" not in args,
+                             boreholes=_parse_list(args, "--boreholes"),
+                             merge_kinds=_parse_list(args, "--merge-include"))
         report_path = os.path.join(base, "soil_db_pdf_report.txt")
         db_path = None
     else:
@@ -115,6 +133,162 @@ def _gui():
     # Wrap width (px) for long description labels. Must fit inside a tab at the
     # window's minimum width (820 px wide leaves ~765 px), or the text is cut off.
     WRAP = 740
+
+    class PdfExportDialog:
+        """Modal dialog shown after the PDF export has found its workbooks: which
+        boreholes to export, and what the merged 'BH-X.pdf' files contain.
+
+        After it closes, `result` is (keys, merge, kinds) - the (folder, BH) keys
+        to export, whether to merge, and the file types to merge - or None if the
+        user cancelled.
+        """
+        MAX_ROWS = 10                   # rows shown before the list scrolls
+
+        def __init__(self, parent, base_dir, groups, unselected, merge, kinds):
+            self.result = None
+            d = self.win = tk.Toplevel(parent)
+            d.title("Export PDF")
+            d.transient(parent)
+            d.protocol("WM_DELETE_WINDOW", self.cancel)
+            body = ttk.Frame(d, padding=(14, 12))
+            body.pack(fill="both", expand=True)
+            bold = ("Segoe UI", 9, "bold")
+
+            ttk.Label(body, text="Found %d borehole(s) in:" % len(groups)).pack(anchor="w")
+            ttk.Label(body, text=base_dir, foreground="#555",
+                      wraplength=560).pack(anchor="w", pady=(0, 10))
+
+            # --- boreholes: a scrollable list of checkboxes -------------------
+            ttk.Label(body, text="Boreholes to export", font=bold).pack(anchor="w")
+            box = ttk.Frame(body, relief="sunken", borderwidth=1)
+            box.pack(fill="both", expand=True, pady=(4, 4))
+            bg = ttk.Style().lookup("TFrame", "background")
+            canvas = tk.Canvas(box, highlightthickness=0, borderwidth=0, background=bg)
+            bar = ttk.Scrollbar(box, orient="vertical", command=canvas.yview)
+            inner = ttk.Frame(canvas, padding=(8, 4))
+            canvas.create_window((0, 0), window=inner, anchor="nw")
+            canvas.configure(yscrollcommand=bar.set)
+
+            # a BH id found in two folders is shown with its folder name
+            ids = [g["bh"] for g in groups]
+            self.vars = {}
+            for row, g in enumerate(groups):
+                name = g["bh"]
+                if ids.count(g["bh"]) > 1:
+                    name += "  (%s)" % (os.path.basename(g["folder"]) or g["folder"])
+                v = tk.BooleanVar(value=g["key"] not in unselected)
+                self.vars[g["key"]] = v
+                ttk.Checkbutton(inner, text=name, variable=v,
+                                command=self.refresh).grid(row=row, column=0,
+                                                           sticky="w", padx=(0, 18))
+                ttk.Label(inner, foreground="#555",
+                          text="  ·  ".join(bd.pdf_file_label(t) for t in g["targets"])
+                          ).grid(row=row, column=1, sticky="w")
+
+            inner.update_idletasks()
+            row_h = inner.winfo_reqheight() / max(1, len(groups))
+            shown = min(len(groups), self.MAX_ROWS)
+            canvas.configure(width=max(inner.winfo_reqwidth(), 420),
+                             height=int(row_h * shown) + 8,
+                             scrollregion=(0, 0, inner.winfo_reqwidth(),
+                                           inner.winfo_reqheight()))
+            canvas.pack(side="left", fill="both", expand=True)
+            if len(groups) > shown:
+                bar.pack(side="right", fill="y")
+                self._wheel = lambda e: canvas.yview_scroll(
+                    -1 if (getattr(e, "delta", 0) > 0 or e.num == 4) else 1, "units")
+                for seq in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+                    d.bind_all(seq, self._wheel)
+
+            row = ttk.Frame(body)
+            row.pack(fill="x")
+            ttk.Button(row, text="Select all",
+                       command=lambda: self.set_all(True)).pack(side="left")
+            ttk.Button(row, text="Select none",
+                       command=lambda: self.set_all(False)).pack(side="left", padx=6)
+            self.count = ttk.Label(row, foreground="#555")
+            self.count.pack(side="right")
+
+            # --- merging ------------------------------------------------------
+            ttk.Separator(body, orient="horizontal").pack(fill="x", pady=10)
+            self.merge_var = tk.BooleanVar(value=merge)
+            ttk.Checkbutton(body, text="Merge each borehole's PDFs into BH-X.pdf",
+                            variable=self.merge_var,
+                            command=self.refresh).pack(anchor="w")
+            kinds_row = ttk.Frame(body)
+            kinds_row.pack(anchor="w", padx=(22, 0), pady=(4, 0))
+            ttk.Label(kinds_row, text="Include in the merged PDF:").pack(side="left")
+            self.kind_vars, self.kind_btns = {}, []
+            for k in bd.PDF_KINDS:
+                name = bd.PDF_KIND_NAMES[k]
+                v = tk.BooleanVar(value=k in kinds)
+                self.kind_vars[k] = v
+                b = ttk.Checkbutton(kinds_row, text=name[:1].upper() + name[1:],
+                                    variable=v, command=self.refresh)
+                b.pack(side="left", padx=(8, 0))
+                self.kind_btns.append(b)
+            ttk.Label(body, foreground="#555", wraplength=560, justify="left",
+                      text="Each selected borehole still gets its own PDF per workbook; "
+                           "the merged file holds the ticked types, boring log first."
+                      ).pack(anchor="w", pady=(6, 0))
+
+            # --- buttons ------------------------------------------------------
+            ttk.Separator(body, orient="horizontal").pack(fill="x", pady=10)
+            btns = ttk.Frame(body)
+            btns.pack(fill="x")
+            ttk.Button(btns, text="Cancel", command=self.cancel).pack(side="right")
+            self.ok_btn = ttk.Button(btns, text="Export", command=self.ok)
+            self.ok_btn.pack(side="right", padx=(0, 6))
+            d.bind("<Escape>", lambda e: self.cancel())
+            d.bind("<Return>", lambda e: self.ok())
+            self.refresh()
+
+            # centred over the main window, modal
+            d.update_idletasks()
+            x = parent.winfo_rootx() + max(0, (parent.winfo_width() - d.winfo_reqwidth()) // 2)
+            y = parent.winfo_rooty() + max(0, (parent.winfo_height() - d.winfo_reqheight()) // 3)
+            d.geometry("+%d+%d" % (x, y))
+            d.grab_set()
+            self.ok_btn.focus_set()
+            parent.wait_window(d)
+
+        def refresh(self):
+            """Update the count, the merge-type boxes and whether Export is allowed."""
+            n = sum(v.get() for v in self.vars.values())
+            merge = self.merge_var.get()
+            for b in self.kind_btns:
+                b.state(["!disabled"] if merge else ["disabled"])
+            if n == 0:
+                text, ok = "Select at least one borehole", False
+            elif merge and not any(v.get() for v in self.kind_vars.values()):
+                text, ok = "Tick a type to merge, or untick merging", False
+            else:
+                text, ok = "%d of %d selected" % (n, len(self.vars)), True
+            self.count.config(text=text)
+            self.ok_btn.state(["!disabled"] if ok else ["disabled"])
+
+        def set_all(self, value):
+            for v in self.vars.values():
+                v.set(value)
+            self.refresh()
+
+        def ok(self):
+            if self.ok_btn.instate(["disabled"]):
+                return
+            self.result = ([k for k, v in self.vars.items() if v.get()],
+                           self.merge_var.get(),
+                           [k for k in bd.PDF_KINDS if self.kind_vars[k].get()])
+            self._close()
+
+        def cancel(self):
+            self.result = None
+            self._close()
+
+        def _close(self):
+            for seq in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+                self.win.unbind_all(seq)
+            self.win.grab_release()
+            self.win.destroy()
 
     class App:
         def __init__(self, root):
@@ -187,13 +361,20 @@ def _gui():
             ttk.Label(tab, text="\u2022  BH-X - GSA<k>.xlsx          \u2192  the GRAPH sheet only",
                       foreground="#555").pack(anchor="w")
             ttk.Label(tab,
-                      text="Then the PDFs of each borehole (same folder + BH id) are merged into\n"
+                      text="Each borehole's PDFs (same folder + BH id) can then be merged into "
                            "'BH-X.pdf' - boring log first, then GSA1, GSA2, ...",
-                      foreground="#555").pack(anchor="w", pady=(6, 0))
-            self.merge_pdf_var = tk.BooleanVar(value=True)
-            ttk.Checkbutton(tab, text="Merge per borehole",
-                            variable=self.merge_pdf_var).pack(anchor="w", pady=(6, 0))
-            self.export_btn = ttk.Button(tab, text="Export PDF", command=self.on_export)
+                      foreground="#555", wraplength=WRAP,
+                      justify="left").pack(anchor="w", pady=(6, 0))
+            ttk.Label(tab,
+                      text="Export PDF… finds the workbooks first, then asks which "
+                           "boreholes to export and what the merged PDFs contain.",
+                      foreground="#555", wraplength=WRAP,
+                      justify="left").pack(anchor="w", pady=(6, 0))
+            # the dialog's last choices, offered again next time
+            self._pdf_merge = True
+            self._pdf_kinds = list(bd.PDF_KINDS)
+            self._pdf_unselected = set()       # (folder, BH) keys left unticked
+            self.export_btn = ttk.Button(tab, text="Export PDF…", command=self.on_export)
             self.export_btn.pack(anchor="w", pady=(10, 0))
             nb.add(tab, text="  Export PDF  ")
 
@@ -369,16 +550,33 @@ def _gui():
                 self.append("Could not open folder: %s" % e)
 
         def on_export(self):
+            # Find the workbooks first, then let the user choose before exporting.
+            base = self.dir_var.get() or bd.get_base_dir()
+            groups = bd.pdf_borehole_groups(base)
+            if not groups:
+                self.append(bd.NO_PDF_TARGETS % base + "\n")
+                return
+            dlg = PdfExportDialog(self.root, base, groups, self._pdf_unselected,
+                                  self._pdf_merge, self._pdf_kinds)
+            if dlg.result is None:
+                self.append("PDF export cancelled.\n")
+                return
+            keys, merge, kinds = dlg.result
+            found = {g["key"] for g in groups}
+            self._pdf_unselected = (self._pdf_unselected - found) | (found - set(keys))
+            self._pdf_merge, self._pdf_kinds = merge, kinds
+
             self.export_btn.config(state="disabled")
             self.status.config(text="Exporting\u2026")
             self.append("Exporting PDF\u2026\n")
             threading.Thread(target=self._export_worker,
-                             args=(self.out_var.get(),), daemon=True).start()
+                             args=(base, self.out_var.get(), keys, merge, kinds),
+                             daemon=True).start()
 
-        def _export_worker(self, out_dir):
+        def _export_worker(self, base, out_dir, keys, merge, kinds):
             try:
-                text = bd.export_pdf(self.dir_var.get(), out_dir=out_dir,
-                                     merge=self.merge_pdf_var.get())
+                text = bd.export_pdf(base, out_dir=out_dir, merge=merge,
+                                     boreholes=keys, merge_kinds=kinds)
                 result = ("ok", text)
             except Exception:
                 result = ("err", traceback.format_exc())
@@ -389,6 +587,8 @@ def _gui():
             self.append(text)
             self.status.config(text="Done" if status == "ok" else "Failed")
             self.export_btn.config(state="normal")
+            if status == "ok":
+                self.open_btn.config(state="normal")
 
         def on_boring_log(self):
             self.bl_btn.config(state="disabled")

@@ -41,7 +41,8 @@ job**, and a shared log pane:
   and is created automatically.
 - **Database** — the `NMC` / `LLPL` / `GSA` include checkboxes (all on by default)
   plus **Build Database**.
-- **Export PDF** — **Merge per borehole** (on by default) and **Export PDF**.
+- **Export PDF** — **Export PDF…**, which finds the workbooks first and then asks
+  which boreholes to export and what the merged PDFs contain (see below).
 - **Boring Log** — two independent actions: **Extract Boring Log N-Values** and
   **Merge Boring Log with GSA** (see the merged-build section below).
 - **Import → GSA** — the **CSV source** switch (plain / merged build), **Dry run**,
@@ -65,6 +66,9 @@ SoilDBBuilder.exe --cli                          # build all tests -> .\Soil Dat
 SoilDBBuilder.exe --cli --include NMC,GSA        # build only NMC + GSA
 SoilDBBuilder.exe --cli --out "D:\results"       # custom output folder
 SoilDBBuilder.exe --cli --export-pdf             # export PDFs only (no build)
+SoilDBBuilder.exe --cli --export-pdf --boreholes BH-01,BH-07   # only these boreholes
+SoilDBBuilder.exe --cli --export-pdf --merge-include gsa       # merged PDFs hold GSA only
+SoilDBBuilder.exe --cli --export-pdf --no-merge-pdf            # individual PDFs only
 SoilDBBuilder.exe --cli --apply-csv              # push edited CSV back into GSA workbooks
 SoilDBBuilder.exe --cli --apply-csv --dry-run    # preview only (writes nothing)
 SoilDBBuilder.exe --cli --apply-csv --show all   # list every cell, not just changes
@@ -83,6 +87,48 @@ output folder**, using the locally installed Microsoft Excel:
   (e.g. `BH-01 - GSA1.pdf`)
 
 Other workbooks (NMC, LLPL, …) are ignored by the export.
+
+### Choosing what to export
+
+**Export PDF…** first searches the folder, then opens a window listing every
+borehole it found, with the files each one has:
+
+```
+  Found 12 borehole(s) in: D:\Project\Lab
+  Boreholes to export
+    [x] BH-01   Boring Log · GSA1 · GSA2
+    [x] BH-02   Boring Log · GSA1 · GSA2 · GSA3
+    [ ] BH-03   Boring Log
+    ...
+  [Select all] [Select none]                        11 of 12 selected
+
+  [x] Merge each borehole's PDFs into BH-X.pdf
+      Include in the merged PDF:  [x] Boring log  [x] GSA
+                                                  [Export]  [Cancel]
+```
+
+- Untick the boreholes you don't want; only their workbooks are opened in Excel.
+  If the same BH id is in two folders, each gets its own row, named with its
+  folder (`BH-01  (ProjB)`).
+- **Include in the merged PDF** picks which file types go into `BH-X.pdf`. Every
+  selected workbook is still exported to its own PDF either way; the ticks only
+  decide what is combined. Untick **Merge…** to skip merging altogether.
+- **Cancel** exports nothing. The window remembers your choices until the app is
+  closed (boreholes you left out stay unticked; new ones start ticked).
+- If nothing is found, the log says so and no window opens.
+
+On the command line the same choices are `--boreholes` (comma-separated BH ids,
+`BH-7` and `BH-07` both work; unknown ids are listed as `not found`) and
+`--merge-include` (`boring`, `gsa`, or both; default both). The report header
+shows what was chosen:
+
+```
+=== PDF export ===
+  search:    D:\Project\Lab
+  output:    D:\Project\Lab\Soil Data
+  boreholes: BH-01, BH-02, BH-05  (3 of 12)
+  merge:     GSA into BH-X.pdf
+```
 
 ### When an export fails
 
@@ -110,24 +156,29 @@ A `FAILED` line shows Excel's own message. Two causes get special handling:
 
 After exporting, the PDFs belonging to the **same borehole** (same folder **and**
 same BH id) are combined into one file, `BH-X.pdf`, **boring log first, then
-GSA1, GSA2, …** in numeric order:
+GSA1, GSA2, …** in numeric order — or only the types ticked under **Include in
+the merged PDF**:
 
 ```
 exported  BH-1 - BORING LOG.xlsx   (all sheets)        -> BH-1 - BORING LOG.pdf   (3 pages)
 exported  BH-01 - GSA1.xlsx        (GRAPH sheet only)  -> BH-01 - GSA1.pdf        (1 page)
 merged 2 PDF(s) -> BH-01.pdf  (4 pages: BH-1 - BORING LOG.pdf, BH-01 - GSA1.pdf)
 BH-02: 1 PDF - nothing to merge
+BH-03: no PDF of the chosen types - nothing to merge
 ```
 
 - The **individual PDFs are kept** alongside the merged one, so you still have the
   GSA `GRAPH` sheet on its own.
-- A borehole with only **one** workbook has nothing to merge, so no `BH-X.pdf` is
-  written for it.
+- A borehole with only **one** PDF of the chosen types has nothing to merge, so
+  no `BH-X.pdf` is written for it (e.g. with only **GSA** ticked, a borehole with a
+  single GSA).
 - If the same BH id appears in **two different folders**, the merged name is
   disambiguated with the folder name (`BH-01 (Folder).pdf`) rather than silently
-  merging two projects together.
-- Untick **Merge per borehole** on the Export PDF tab (or pass `--no-merge-pdf` on
-  the CLI) to keep only the individual PDFs.
+  merging two projects together. The individual PDFs are too: the second
+  folder's `BH-01 - GSA1.xlsx` becomes `BH-01 - GSA1 (Folder).pdf`, so neither
+  overwrites the other.
+- Untick **Merge each borehole's PDFs** in the export window (or pass
+  `--no-merge-pdf` on the CLI) to keep only the individual PDFs.
 
 Merging uses `pypdf` (pure Python, bundled into the exe). It is only invoked for the
 merge step; if the library is somehow missing the individual PDFs are still produced

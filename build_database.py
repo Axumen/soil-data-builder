@@ -554,6 +554,42 @@ def discover_pdf_targets(base_dir=None):
     return targets
 
 
+# File types the PDF export handles, in merge order, and their display names.
+PDF_KINDS = ("boring", "gsa")
+PDF_KIND_NAMES = {"boring": "boring log", "gsa": "GSA"}
+_PDF_KIND_ALIASES = {"boring": "boring", "boringlog": "boring", "boring-log": "boring",
+                     "boring_log": "boring", "log": "boring", "bl": "boring",
+                     "gsa": "gsa"}
+
+NO_PDF_TARGETS = ("No workbooks to export: no 'BH-X - Boring Log.xlsx' or "
+                  "'BH-X - GSA<number>.xlsx' files found in:\n%s")
+
+
+def bh_id(text):
+    """Normalised borehole id: 'bh-7', 'BH-07', ' BH - 7 ' -> 'BH-07'; None if not one."""
+    m = re.match(r"^\s*([A-Za-z]+)\s*-\s*(\d+)\s*$", str(text or ""))
+    return "%s-%02d" % (m.group(1).upper(), int(m.group(2))) if m else None
+
+
+def pdf_file_label(target):
+    """Short name of an export target: 'Boring Log', 'GSA1', 'GSA2', ..."""
+    return "Boring Log" if target["kind"] == "boring" else "GSA%d" % target["num"]
+
+
+def pdf_borehole_groups(base_dir=None):
+    """The boreholes the PDF export found, for choosing which ones to export.
+
+    [{key: (folder, bh), folder, bh, targets: [...]}] in borehole order, each with
+    its workbooks in merge order. The same BH id in two folders is two entries,
+    just as it becomes two separate merged PDFs.
+    """
+    groups = {}
+    for t in discover_pdf_targets(base_dir):
+        groups.setdefault((os.path.dirname(t["path"]), t["bh"]), []).append(t)
+    return [dict(key=k, folder=k[0], bh=k[1], targets=v)
+            for k, v in sorted(groups.items(), key=lambda kv: (kv[0][1], kv[0][0]))]
+
+
 def _merge_pdfs(pdf_paths, out_path):
     """Merge PDFs in the given order into `out_path`; returns the page count."""
     if PdfReader is None or PdfWriter is None:
@@ -661,13 +697,19 @@ def _export_workbook_pdf(src, pdf_path, only_sheet=None):
                 pass
 
 
-def export_pdf(base_dir=None, out_dir=None, merge=True):
+def export_pdf(base_dir=None, out_dir=None, merge=True, boreholes=None,
+               merge_kinds=None):
     """Export boring-log workbooks (all sheets) and GSA workbooks (GRAPH sheet
     only) to PDF into the output folder.
 
     Each workbook gets its own PDF, then - when `merge` is on - the PDFs belonging
     to the same borehole (same folder + BH id) are combined, boring log first, into
-    one '<BH id>.pdf'. A borehole with only one workbook has nothing to merge.
+    one '<BH id>.pdf'. A borehole with only one PDF to merge gets no merged file.
+
+    `boreholes` limits the export to some boreholes: BH ids ('BH-07', 'bh-7') and/or
+    (folder, BH id) keys from pdf_borehole_groups(). None exports every borehole.
+    `merge_kinds` chooses what the merged PDFs contain: 'boring' and/or 'gsa'
+    (None = both). The individual PDFs are exported either way.
 
     Returns a text report of the exports.
     """
@@ -675,18 +717,86 @@ def export_pdf(base_dir=None, out_dir=None, merge=True):
     out_dir = _norm(out_dir or default_out_dir())
     targets = discover_pdf_targets(base_dir)
     if not targets:
-        return ("No workbooks to export: no 'BH-X - Boring Log.xlsx' or "
-                "'BH-X - GSA<number>.xlsx' files found in:\n%s" % base_dir)
+        return NO_PDF_TARGETS % base_dir
+
+    # ---- what goes into the merged PDFs ----
+    kinds, bad = set(), []
+    for k in (PDF_KINDS if merge_kinds is None else merge_kinds):
+        token = str(k).strip().lower().replace(" ", "")
+        if not token:
+            continue
+        if token in _PDF_KIND_ALIASES:
+            kinds.add(_PDF_KIND_ALIASES[token])
+        else:
+            bad.append(str(k).strip())
+    if bad:
+        return "Unknown merge type(s): %s - use: %s." % (", ".join(bad), ", ".join(PDF_KINDS))
+    kinds = [k for k in PDF_KINDS if k in kinds]            # in merge order
+
+    # ---- which boreholes ----
+    def key_of(t):
+        return (os.path.dirname(t["path"]), t["bh"])
+
+    all_keys = {key_of(t) for t in targets}
+    missing = []
+    if boreholes is not None:
+        want_keys, want_ids = set(), set()
+        for b in boreholes:
+            if isinstance(b, (tuple, list)):
+                want_keys.add((_norm(b[0]), b[1]))
+            elif str(b).strip():
+                i = bh_id(b)
+                if i:
+                    want_ids.add(i)
+                else:
+                    missing.append(str(b).strip())
+        missing = sorted(want_ids - {t["bh"] for t in targets}) + missing
+        targets = [t for t in targets if t["bh"] in want_ids or key_of(t) in want_keys]
+
+    # a BH id found in more than one folder is shown with its folder name
+    folders_per_id = {}
+    for f, b in all_keys:
+        folders_per_id.setdefault(b, set()).add(f)
+
+    def bh_name(key):
+        f, b = key
+        return "%s (%s)" % (b, os.path.basename(f) or "root") \
+            if len(folders_per_id[b]) > 1 else b
+
+    chosen = sorted({key_of(t) for t in targets}, key=lambda k: (k[1], k[0]))
+    L = ["=== PDF export ===",
+         "  search:    %s" % base_dir,
+         "  output:    %s" % out_dir,
+         "  boreholes: %s" % ("all %d" % len(all_keys) if len(chosen) == len(all_keys)
+                              else "%s  (%d of %d)" % (", ".join(map(bh_name, chosen)),
+                                                       len(chosen), len(all_keys)))]
+    if missing:
+        L.append("  not found: %s" % ", ".join(missing))
+    L.append("  merge:     %s" % (" + ".join(PDF_KIND_NAMES[k] for k in kinds)
+                                  + " into BH-X.pdf" if merge and kinds else "off"))
+    if not targets:
+        L.append("Nothing to export: none of the chosen boreholes were found.")
+        return "\n".join(L)
 
     os.makedirs(out_dir, exist_ok=True)
-    L = ["=== PDF export ===",
-         "  search: %s" % base_dir,
-         "  output: %s" % out_dir]
+
+    # The same workbook name in two folders would export to the same PDF, the
+    # second overwriting the first (and the first borehole's merged PDF would then
+    # pick up the other folder's pages). A name already taken by another folder
+    # gets that folder's name added. Case-insensitive, as Windows file names are.
+    stem_folder = {}
+
+    def pdf_path_for(t):
+        stem = os.path.splitext(os.path.basename(t["path"]))[0]
+        folder = os.path.dirname(t["path"])
+        if stem_folder.setdefault(stem.lower(), folder) != folder:
+            stem = "%s (%s)" % (stem, os.path.basename(folder) or "root")
+        return os.path.join(out_dir, stem + ".pdf")
+
     ok = failed = partial = 0
     produced = []                      # [(target, pdf_path)] for the merge step
     for t in targets:
-        pdf_path = os.path.join(
-            out_dir, os.path.splitext(os.path.basename(t["path"]))[0] + ".pdf")
+        pdf_path = pdf_path_for(t)
         scope = "all sheets" if t["kind"] == "boring" else "GRAPH sheet only"
         try:
             skipped = _export_workbook_pdf(
@@ -712,19 +822,25 @@ def export_pdf(base_dir=None, out_dir=None, merge=True):
                  "each sheet separately." % partial)
 
     # ---- merge the PDFs of each borehole (same folder + same BH id) ----
-    if merge:
+    if merge and not kinds:
+        L.append("")
+        L.append("Merge skipped: no file type chosen for the merged PDFs.")
+    elif merge:
         groups = {}                    # (folder, bh) -> [(target, pdf_path), ...]
         for t, pdf_path in produced:
-            groups.setdefault((os.path.dirname(t["path"]), t["bh"]), []).append((t, pdf_path))
+            groups.setdefault(key_of(t), []).append((t, pdf_path))
 
         L.append("")
-        L.append("=== Merge per borehole ===")
+        L.append("=== Merge per borehole (%s) ===" %
+                 " + ".join(PDF_KIND_NAMES[k] for k in kinds))
         used = {}                      # output stem -> folder, to avoid collisions
         merged_n = merge_failed = 0
         for (folder, bh), items in sorted(groups.items()):
+            items = [x for x in items if x[0]["kind"] in kinds]
             items.sort(key=lambda x: (x[0]["kind"] != "boring", x[0]["num"]))
             if len(items) < 2:
-                L.append("  %s: 1 PDF - nothing to merge" % bh)
+                L.append("  %s: %s - nothing to merge" % (
+                    bh, "1 PDF" if items else "no PDF of the chosen types"))
                 continue
             stem = bh
             if stem in used and used[stem] != folder:
