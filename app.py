@@ -112,6 +112,10 @@ def _cli():
 
 
 def _gui():
+    # Wrap width (px) for long description labels. Must fit inside a tab at the
+    # window's minimum width (820 px wide leaves ~765 px), or the text is cut off.
+    WRAP = 740
+
     class App:
         def __init__(self, root):
             self.root = root
@@ -218,13 +222,14 @@ def _gui():
             ttk.Label(tab,
                       text="GSA (index property table + sieve sheets) + the boring log "
                            "\u2192 merged_soil_investigation.db + merged_samples_by_depth.csv",
-                      foreground="#555").pack(anchor="w", pady=(0, 2))
+                      foreground="#555", wraplength=WRAP,
+                      justify="left").pack(anchor="w", pady=(0, 2))
             ttk.Label(tab,
                       text="GSA supplies the index values (NMC / LL / PL / PI / USCS / "
                            "description / D-values); the boring log adds N-values, coring "
                            "recovery & RQD, the SPT test depth, and the UDS samples' own "
                            "MC / LL / PL (which share those columns). GSA wins where both hold a value.",
-                      foreground="#555").pack(anchor="w")
+                      foreground="#555", wraplength=WRAP, justify="left").pack(anchor="w")
             self.merge_btn = ttk.Button(tab, text="Merge Boring Log with GSA",
                                         command=self.on_merge)
             self.merge_btn.pack(anchor="w", pady=(6, 0))
@@ -268,30 +273,38 @@ def _gui():
             self.apply_btn.pack(anchor="w")
             nb.add(tab, text="  Import \u2192 GSA  ")
 
+            # --- shared status bar --------------------------------------------
+            # Packed BEFORE the log, at the bottom. Tk's packer hands out space
+            # in packing order, so when the window is shorter than its contents
+            # ask for, whatever was packed last is cut off. Packing the status
+            # bar first means only the log pane ever shrinks.
+            bar = ttk.Frame(root, padding=(12, 0, 12, 10))
+            bar.pack(side="bottom", fill="x")
+            self.status = ttk.Label(bar, text="Ready")
+            self.status.pack(side="left")
+            self.open_btn = ttk.Button(bar, text="Open Output Folder",
+                                       command=self.on_open, state="disabled")
+            self.open_btn.pack(side="right")
+
             # ------------------------------------------------------------------
             # Shared output: the log stays outside the notebook so a report
             # survives a tab switch, and so the live import filter can keep
             # rewriting the same widget.
             # wrap="none": the reports are fixed-width tables, so a long line
             # must scroll sideways rather than soft-wrap and break the columns.
+            # height=8 is only the size the pane asks for; it expands to fill
+            # the window. Tk's default of 24 lines asked for more height than
+            # the 900x660 window has, which pushed the status bar off-screen.
             # ------------------------------------------------------------------
             logframe = ttk.Frame(root, padding=(12, 4, 12, 6))
             logframe.pack(fill="both", expand=True)
             self.log = scrolledtext.ScrolledText(
-                logframe, wrap="none", state="disabled", font=("Consolas", 9))
-            self.log.pack(side="top", fill="both", expand=True)
+                logframe, wrap="none", state="disabled", font=("Consolas", 9),
+                height=8)
             hbar = ttk.Scrollbar(logframe, orient="horizontal", command=self.log.xview)
             self.log.configure(xscrollcommand=hbar.set)
-            hbar.pack(side="bottom", fill="x")
-
-            # --- shared status bar --------------------------------------------
-            bar = ttk.Frame(root, padding=(12, 0, 12, 10))
-            bar.pack(fill="x")
-            self.status = ttk.Label(bar, text="Ready")
-            self.status.pack(side="left")
-            self.open_btn = ttk.Button(bar, text="Open Output Folder",
-                                       command=self.on_open, state="disabled")
-            self.open_btn.pack(side="right")
+            hbar.pack(side="bottom", fill="x")      # before the text, same reason
+            self.log.pack(side="top", fill="both", expand=True)
 
             self._apply_data = None      # structured result of the last apply run
             self._apply_range = None     # where that report sits in the log
