@@ -84,6 +84,28 @@ output folder**, using the locally installed Microsoft Excel:
 
 Other workbooks (NMC, LLPL, …) are ignored by the export.
 
+### When an export fails
+
+A `FAILED` line shows Excel's own message. Two causes get special handling:
+
+- **The PDF is open in another program.** Excel cannot overwrite a PDF that a
+  viewer holds open, and only says `Document not saved`. The tool checks first and
+  reports `BH-7 - BORING LOG.pdf is open in another program (a PDF viewer?) - close
+  it and export again`. The merged `BH-X.pdf` is checked the same way.
+- **A boring-log sheet Excel cannot print.** A boring log's sheets are exported
+  together, and Excel fails the whole export with `Document not saved` if any one
+  sheet cannot be printed (typically a blank leftover template page or a broken
+  print area). The tool then exports each visible sheet on its own, joins the ones
+  that work, and names the rest:
+
+  ```
+  exported BH-7 - BORING LOG.xlsx  (all sheets) -> BH-7 - BORING LOG.pdf
+    ! sheet 'Page 4' left out: Document not saved. ...
+  ```
+
+  Fix or delete that sheet and export again for the complete log. In this
+  fallback, header/footer page numbers count each sheet separately.
+
 ### Merging per borehole
 
 After exporting, the PDFs belonging to the **same borehole** (same folder **and**

@@ -62,6 +62,7 @@ import glob
 import itertools
 import os
 import re
+import shutil
 import sqlite3
 import sys
 import tempfile
@@ -569,8 +570,70 @@ def _merge_pdfs(pdf_paths, out_path):
         writer.close()
 
 
+def _com_error_text(e):
+    """Excel's own message from a COM error ('Document not saved. ...'), else str(e)."""
+    info = getattr(e, "excepinfo", None)
+    if info and len(info) > 2 and info[2]:
+        return str(info[2]).strip()
+    return str(e)
+
+
+def _file_locked(path):
+    """True when `path` exists but cannot be opened for writing. On Windows that
+    almost always means another program (e.g. a PDF viewer) has it open, and Excel
+    then fails with the uninformative 'Document not saved'."""
+    if not os.path.exists(path):
+        return False
+    try:
+        with open(path, "r+b"):
+            return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+def _export_sheets_separately(wb, pdf_path):
+    """Fallback when exporting a workbook's sheets together fails: export each
+    visible sheet on its own, then join the ones that worked into `pdf_path`.
+
+    One sheet Excel cannot print - typically a blank leftover template page or a
+    broken print area - makes the all-sheets export fail as a whole with 'Document
+    not saved'; this way the other sheets still reach the PDF.
+
+    Returns [(sheet name, reason)] for the sheets left out. Raises if no sheet
+    could be exported.
+    """
+    tmp = tempfile.mkdtemp(prefix="soildb_pdf_")
+    try:
+        parts, skipped = [], []
+        for i, sh in enumerate(wb.Sheets, start=1):
+            if sh.Visible not in (-1, True):     # hidden: never exported anyway
+                continue
+            part = os.path.join(tmp, "%03d.pdf" % i)
+            try:
+                sh.ExportAsFixedFormat(0, part)
+                parts.append(part)
+            except Exception as e:
+                skipped.append((sh.Name, _com_error_text(e)))
+        if not parts:
+            raise RuntimeError("no sheet could be exported (%s)" % "; ".join(
+                "sheet '%s': %s" % s for s in skipped))
+        _merge_pdfs(parts, pdf_path)
+        return skipped
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def _export_workbook_pdf(src, pdf_path, only_sheet=None):
-    """Export one workbook to PDF using the locally installed Excel (COM)."""
+    """Export one workbook to PDF using the locally installed Excel (COM).
+
+    Returns [(sheet name, reason)] for any sheet that had to be left out of the
+    PDF; an empty list means the export is complete.
+    """
+    if _file_locked(pdf_path):
+        raise RuntimeError("%s is open in another program (a PDF viewer?) - close "
+                           "it and export again" % os.path.basename(pdf_path))
     excel = _excel_app()
     wb = None
     try:
@@ -584,8 +647,12 @@ def _export_workbook_pdf(src, pdf_path, only_sheet=None):
             if ws is None:
                 raise ValueError("sheet %r not found" % only_sheet)
             ws.ExportAsFixedFormat(0, pdf_path)      # 0 = xlTypePDF
-        else:
+            return []
+        try:
             wb.ExportAsFixedFormat(0, pdf_path)      # whole workbook, all sheets
+            return []
+        except Exception:
+            return _export_sheets_separately(wb, pdf_path)
     finally:
         if wb is not None:
             try:
@@ -615,23 +682,34 @@ def export_pdf(base_dir=None, out_dir=None, merge=True):
     L = ["=== PDF export ===",
          "  search: %s" % base_dir,
          "  output: %s" % out_dir]
-    ok = failed = 0
+    ok = failed = partial = 0
     produced = []                      # [(target, pdf_path)] for the merge step
     for t in targets:
         pdf_path = os.path.join(
             out_dir, os.path.splitext(os.path.basename(t["path"]))[0] + ".pdf")
         scope = "all sheets" if t["kind"] == "boring" else "GRAPH sheet only"
         try:
-            _export_workbook_pdf(t["path"], pdf_path,
-                                 only_sheet=None if t["kind"] == "boring" else "GRAPH")
+            skipped = _export_workbook_pdf(
+                t["path"], pdf_path,
+                only_sheet=None if t["kind"] == "boring" else "GRAPH")
             ok += 1
             produced.append((t, pdf_path))
             L.append("  exported %s  (%s) -> %s" %
                      (os.path.basename(t["path"]), scope, os.path.basename(pdf_path)))
+            if skipped:
+                partial += 1
+                for name, reason in skipped:
+                    L.append("    ! sheet '%s' left out: %s" % (name, reason))
         except Exception as e:
             failed += 1
-            L.append("  FAILED %s: %s" % (os.path.basename(t["path"]), e))
+            L.append("  FAILED %s: %s" % (os.path.basename(t["path"]), _com_error_text(e)))
     L.append("Exported %d, failed %d." % (ok, failed))
+    if partial:
+        L.append("  %d workbook(s) exported with sheets left out (!): Excel could not "
+                 "export those sheets, typically a blank leftover template page or a "
+                 "broken print area - check them in the workbook. The other sheets "
+                 "were exported one by one, so any header/footer page numbers count "
+                 "each sheet separately." % partial)
 
     # ---- merge the PDFs of each borehole (same folder + same BH id) ----
     if merge:
@@ -655,6 +733,10 @@ def export_pdf(base_dir=None, out_dir=None, merge=True):
             used[stem] = folder
             merged_path = os.path.join(out_dir, stem + ".pdf")
             try:
+                if _file_locked(merged_path):
+                    raise RuntimeError("%s is open in another program (a PDF viewer?) "
+                                       "- close it and export again"
+                                       % os.path.basename(merged_path))
                 pages = _merge_pdfs([p for _, p in items], merged_path)
                 merged_n += 1
                 L.append("  merged %d PDF(s) -> %s  (%d pages: %s)" % (
