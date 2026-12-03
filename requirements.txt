@@ -1,0 +1,7 @@
+# Runtime
+openpyxl>=3.1                            # reads / writes the Excel templates
+pypdf>=3.0                               # merges the per-borehole PDFs
+pywin32>=306; sys_platform == "win32"    # drives Excel: formula recalculation + PDF export
+
+# Compiling SoilDBBuilder.exe
+pyinstaller>=6.0

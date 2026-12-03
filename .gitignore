@@ -1,0 +1,17 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# PyInstaller output (rebuilt from SoilDBBuilder.spec)
+build/
+dist/
+
+# Files the app writes when run from source (next to the scripts)
+Soil Data/
+soil_db_*_report.txt
+*.db
+
+# Excel lock files from open workbooks
+~$*
