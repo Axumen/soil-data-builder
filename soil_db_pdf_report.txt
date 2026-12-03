@@ -1,8 +1,0 @@
-=== PDF export ===
-  search: C:\Users\Acer\Desktop\AGES\SOIL INVESTIGATION
-  output: C:\Users\Acer\AppData\Local\Temp\pdfout2
-  exported BH-01 - GSA1.xlsx  (GRAPH sheet only) -> BH-01 - GSA1.pdf
-  exported BH-04 - GSA1.xlsx  (GRAPH sheet only) -> BH-04 - GSA1.pdf
-  exported BH-04 - GSA2.xlsx  (GRAPH sheet only) -> BH-04 - GSA2.pdf
-  exported BH-04 - GSA3.xlsx  (GRAPH sheet only) -> BH-04 - GSA3.pdf
-Exported 4, failed 0.
