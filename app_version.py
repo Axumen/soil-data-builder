@@ -13,4 +13,4 @@ MAJOR.MINOR.PATCH: PATCH for fixes only, MINOR for new features, MAJOR when
 existing files or folders have to be used differently.
 """
 
-VERSION = "1.2.0"
+VERSION = "1.3.0"

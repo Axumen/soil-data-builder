@@ -5,7 +5,7 @@ What changed in each released version of SoilDBBuilder. The version is set in
 `SoilDBBuilder-v<version>.exe`. The running version shows in the window title,
 in the first line of every report file, and in the exe's Properties > Details.
 
-## Unreleased
+## 1.3.0 (2026-12-05)
 
 ### Changed
 - **More UCT file names are recognised.** Any words may follow `UCT`, so
