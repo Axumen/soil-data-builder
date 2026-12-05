@@ -8,11 +8,14 @@ in the first line of every report file, and in the exe's Properties > Details.
 ## Unreleased
 
 ### Fixed
-- Boring logs whose sheet Excel refused to save as PDF (`Document not saved`)
-  were not exported. Such a sheet is now tried again without its repeated
-  columns, without its print titles, from a copy in a new workbook, and with the
-  *Microsoft Print to PDF* printer; the report notes what worked, or lists every
-  attempt when nothing did.
+- **Boring logs that Excel would not save as PDF** (`Document not saved`, even
+  sheet by sheet) are exported again. Excel lays a sheet out for its current
+  printer, and some printers cannot take the boring-log template's page setup;
+  such a sheet is now laid out for the *Microsoft Print to PDF* printer instead.
+  If that is not enough, it is printed with that printer, then copied into a new
+  workbook, and only as a last resort exported without its repeated columns or
+  print titles. The report notes what worked, or lists every attempt when
+  nothing did. Workbooks are never changed, and Excel's printer is set back.
 
 ## 1.3.0 (2026-12-05)
 

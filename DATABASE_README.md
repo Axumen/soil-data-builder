@@ -275,22 +275,24 @@ A `FAILED` line shows Excel's own message. Three causes get special handling:
 
   Fix or delete that sheet and export again for the complete log. In this
   fallback, header/footer page numbers count each sheet separately.
-- **A sheet Excel will not save as PDF.** When Excel refuses a sheet
-  (`Document not saved`) the tool tries again, one step further each time, and
-  stops at the first that works:
-  1. without the columns repeated on every page (Print Titles > *Columns to repeat
-     at left*), keeping the rows repeated at the top;
-  2. without any print titles;
+- **A sheet Excel will not save as PDF.** Excel lays a sheet out for its current
+  printer, and some printers cannot take a template's page setup (very small
+  margins, for one); Excel then says only `Document not saved`. The tool tries
+  again, one step further each time, and stops at the first that works:
+  1. laid out for the *Microsoft Print to PDF* printer instead;
+  2. printed with *Microsoft Print to PDF*;
   3. from a copy of the sheet in a new workbook;
-  4. laid out for the *Microsoft Print to PDF* printer instead of Excel's own;
-  5. printed with *Microsoft Print to PDF*.
+  4. without the columns repeated on every page (Print Titles > *Columns to repeat
+     at left*), keeping the rows repeated at the top;
+  5. without any print titles.
 
-  The workbook is only read, never changed, and the printer is set back
-  afterwards. The report notes what worked:
+  Steps 3-5 keep the *Microsoft Print to PDF* layout; only 4 and 5 change what
+  the PDF shows. The workbook is only read, never changed, and Excel's printer is
+  set back afterwards. The report notes what worked:
 
   ```
   exported BH-01 - Boring Log.xlsx  (all sheets) -> BH-01 - Boring Log.pdf
-    note: sheet 'BH-1' printed with 'Microsoft Print to PDF on Ne01:': Excel could not save it as PDF itself
+    note: sheet 'BH-1' laid out for 'Microsoft Print to PDF on Ne00:': Excel's printer ('...') could not lay it out
   ```
 
   If nothing works, the `FAILED` line lists each attempt in `[tried ...]`, with
