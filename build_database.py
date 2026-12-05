@@ -758,6 +758,47 @@ def _pdf_printers():
         return []
 
 
+_PRINTER_BEFORE = None    # Excel's printer before _use_pdf_printer switched it
+
+
+def _use_pdf_printer():
+    """Lay out every sheet of this export for a PDF printer rather than whatever
+    printer Excel has (some printers cannot take a template's page setup, and
+    Excel then refuses to save the PDF): Adobe PDF, else Microsoft Print to PDF.
+    Excel still writes the PDF itself. Returns the report line; _restore_printer()
+    sets Excel's printer back."""
+    global _PRINTER_BEFORE
+    try:
+        excel = _excel_app()
+        before = excel.ActivePrinter
+    except Exception:
+        return "as set in Excel"
+    problems = []
+    for device, name in _pdf_printers():
+        try:
+            excel.ActivePrinter = name
+        except Exception as e:
+            problems.append("'%s': %s" % (name, _com_error_text(e)))
+            continue
+        _PRINTER_BEFORE = before
+        return "%s%s  (Excel's own, %s, is set back afterwards)" % (
+            name, "" if not problems else " - " + "; ".join(problems), before)
+    return "%s - %s" % (before, "; ".join(problems) if problems else
+                        "no PDF printer installed (%s)" % " or ".join(
+                            "'%s'" % p for p in PDF_PRINTERS))
+
+
+def _restore_printer():
+    """Set Excel's printer back to what it was before _use_pdf_printer()."""
+    global _PRINTER_BEFORE
+    before, _PRINTER_BEFORE = _PRINTER_BEFORE, None
+    if before and _EXCEL_APP is not None:
+        try:
+            _EXCEL_APP.ActivePrinter = before
+        except Exception:
+            pass
+
+
 def _print_titles_name(sh):
     """The sheet's 'Print_Titles' name (Page Layout > Print Titles), or None.
     Changing the name, unlike sheet.PageSetup, works on a protected sheet."""
@@ -776,16 +817,17 @@ _TITLE_ROWS = re.compile(r"(?:'(?:[^']|'')*'|[^,=']+)!\$?\d+:\$?\d+")
 
 
 def _export_sheet(sh, path, notes=None):
-    """Export one sheet to PDF. When Excel refuses it ('Document not saved'), try
-    again, one step further each time, the steps that change the least first:
-    laid out for the 'Microsoft Print to PDF' printer (Excel lays a sheet out for
-    its current printer, and some printers cannot take a template's page setup),
-    printed with that printer, copied into a new workbook, without the columns
-    repeated on every page, and without any print titles. The workbook is open
-    read-only and never saved, and Excel's printer is set back afterwards; what
+    """Export one sheet to PDF, laid out for the printer the export uses (Adobe
+    PDF, else Microsoft Print to PDF: see _use_pdf_printer). When Excel refuses it
+    ('Document not saved'), try again, one step further each time, the steps that
+    change the least first: laid out for the other PDF printer and then for
+    Excel's own printer (some printers cannot take a template's page setup),
+    printed with Microsoft Print to PDF, copied into a new workbook, without the
+    columns repeated on every page, and without any print titles. The workbook is
+    open read-only and never saved, and the printer is set back afterwards; what
     worked goes into `notes`. If nothing works, the error lists every attempt,
     whether the sheet prints when its print area is ignored (a test only, not
-    kept), and Excel's printer."""
+    kept), and the printer."""
     try:
         sh.ExportAsFixedFormat(0, path)               # 0 = xlTypePDF
         return
@@ -794,7 +836,7 @@ def _export_sheet(sh, path, notes=None):
     tried = []
     excel = getattr(sh, "Application", None)
     try:
-        printer = excel.ActivePrinter
+        printer = excel.ActivePrinter                 # the one the export uses
     except Exception:
         printer = None
 
@@ -816,11 +858,6 @@ def _export_sheet(sh, path, notes=None):
         note("%s: %s" % (what, why))
         return True
 
-    # Steps 1-2 use a PDF printer instead of Excel's own, and every further step
-    # keeps the first one Excel could switch to.
-    printers = _pdf_printers()
-    keep = None
-
     def switch(name):
         try:
             excel.ActivePrinter = name
@@ -829,18 +866,18 @@ def _export_sheet(sh, path, notes=None):
             failed("switching to '%s'" % name, e)
             return False
 
-    if not printers:
-        tried.append("no PDF printer installed (%s)" % " or ".join(
-            "'%s'" % p for p in PDF_PRINTERS))
+    printers = _pdf_printers()
+    others = [name for _, name in printers]
+    if _PRINTER_BEFORE:
+        others.append(_PRINTER_BEFORE)
+    others = [n for i, n in enumerate(others) if n != printer and n not in others[:i]]
+    on = ""
     try:
-        # 1: laid out for Adobe PDF, then for Microsoft Print to PDF
-        why = ("Excel's printer%s could not lay it out" %
-               (" ('%s')" % printer if printer else ""))
-        for device, name in printers:
-            if not switch(name):
-                continue
-            keep = keep or name
-            if attempt("laid out for '%s'" % name, lambda: None, why):
+        # 1: laid out for the other printers: Adobe PDF, Microsoft Print to PDF,
+        #    then Excel's own
+        why = "'%s' could not lay it out" % printer if printer else "Excel could not lay it out"
+        for name in others:
+            if switch(name) and attempt("laid out for '%s'" % name, lambda: None, why):
                 return
 
         # 2: printed with Microsoft Print to PDF (Adobe PDF would print PostScript)
@@ -861,9 +898,8 @@ def _export_sheet(sh, path, notes=None):
                     return
                 except Exception as e:
                     failed("printed with '%s'" % name, e)
-        if keep and not switch(keep):
-            keep = None
-        on = " laid out for '%s'" % keep if keep else ""
+        if printer and others:
+            switch(printer)                           # back to the export's printer
 
         # 3: a copy in a new workbook
         try:
@@ -895,7 +931,7 @@ def _export_sheet(sh, path, notes=None):
                        "Excel could not print it with them"):
                 return
     finally:
-        if printers and printer:
+        if printer and others:
             try:
                 excel.ActivePrinter = printer
             except Exception:
@@ -910,7 +946,10 @@ def _export_sheet(sh, path, notes=None):
     finally:
         shutil.rmtree(os.path.dirname(probe), ignore_errors=True)
     if printer:
-        tried.append("Excel's printer: %s" % printer)
+        tried.append("printer: %s" % printer)
+    if not printers:
+        tried.append("no PDF printer installed (%s)" % " or ".join(
+            "'%s'" % p for p in PDF_PRINTERS))
     raise RuntimeError("%s [tried %s]" % (first, "; ".join(tried)))
 
 
@@ -1145,6 +1184,8 @@ def export_pdf(base_dir=None, out_dir=None, merge=True, boreholes=None,
     merged_n = merge_failed = 0
     if merging:
         os.makedirs(merged_dir, exist_ok=True)
+    if any(redo is None or t["path"] in redo for t in targets):
+        say("  printer:   %s" % _use_pdf_printer())
     try:
         for k in order:
             produced, lost = [], []    # this borehole's PDFs / workbooks without one
@@ -1217,6 +1258,7 @@ def export_pdf(base_dir=None, out_dir=None, merge=True, boreholes=None,
             emit("merge", key=k, state="done", path=merged_path, pages=pages,
                  without=[pdf_file_label(t) for t in without])
     finally:
+        _restore_printer()
         _excel_quit()
 
     say("Exported %d, failed %d." % (ok, failed))

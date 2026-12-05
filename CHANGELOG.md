@@ -8,9 +8,11 @@ in the first line of every report file, and in the exe's Properties > Details.
 ## Unreleased
 
 ### Changed
-- A sheet Excel's printer cannot lay out is now laid out for the **Adobe PDF**
-  printer when Adobe Acrobat is installed, and for *Microsoft Print to PDF* only
-  if Adobe PDF is not there or does not work.
+- **The PDF export lays every workbook out for the Adobe PDF printer**, or for
+  *Microsoft Print to PDF* when Adobe PDF is not installed, instead of whatever
+  printer Excel has; Excel's own printer is set back at the end. The report's
+  header names the printer used. A sheet still refused is tried with the other
+  PDF printer, then with Excel's own printer, before the other fallbacks.
 
 ## 1.3.1 (2026-12-05)
 

@@ -275,30 +275,37 @@ A `FAILED` line shows Excel's own message. Three causes get special handling:
 
   Fix or delete that sheet and export again for the complete log. In this
   fallback, header/footer page numbers count each sheet separately.
-- **A sheet Excel will not save as PDF.** Excel lays a sheet out for its current
+- **A sheet Excel will not save as PDF.** Excel lays a sheet out for its
   printer, and some printers cannot take a template's page setup (very small
-  margins, for one); Excel then says only `Document not saved`. The tool tries
-  again, one step further each time, and stops at the first that works:
-  1. laid out for the *Adobe PDF* printer instead (installed with Adobe
-     Acrobat), or, if that is not installed or does not work, for *Microsoft
-     Print to PDF*;
+  margins, for one); Excel then says only `Document not saved`. So the export
+  lays every workbook out for the **Adobe PDF** printer (installed with Adobe
+  Acrobat), or for *Microsoft Print to PDF* if Adobe PDF is not installed, and
+  sets Excel's own printer back at the end. Excel still writes the PDF itself.
+  The report's header names the printer:
+
+  ```
+  printer:   Adobe PDF on Ne01:  (Excel's own, HP Smart Tank 510 series on Ne02:, is set back afterwards)
+  ```
+
+  A sheet Excel still refuses is tried again, one step further each time,
+  stopping at the first that works:
+  1. laid out for the other PDF printer, then for Excel's own printer;
   2. printed with *Microsoft Print to PDF*;
   3. from a copy of the sheet in a new workbook;
   4. without the columns repeated on every page (Print Titles > *Columns to repeat
      at left*), keeping the rows repeated at the top;
   5. without any print titles.
 
-  Steps 3-5 keep the PDF printer's layout; only 4 and 5 change what
-  the PDF shows. The workbook is only read, never changed, and Excel's printer is
-  set back afterwards. The report notes what worked:
+  Only 4 and 5 change what the PDF shows. The workbook is only read, never
+  changed. The report notes what worked:
 
   ```
   exported BH-01 - Boring Log.xlsx  (all sheets) -> BH-01 - Boring Log.pdf
-    note: sheet 'BH-1' laid out for 'Adobe PDF on Ne01:': Excel's printer ('...') could not lay it out
+    note: sheet 'BH-1' laid out for 'Microsoft Print to PDF on Ne00:': 'Adobe PDF on Ne01:' could not lay it out
   ```
 
   If nothing works, the `FAILED` line lists each attempt in `[tried ...]`, with
-  Excel's printer and whether the sheet prints when its print area is ignored
+  the printer and whether the sheet prints when its print area is ignored
   (a test only, not kept).
 
 When a workbook fails, its borehole is still merged from the PDFs that did export,
