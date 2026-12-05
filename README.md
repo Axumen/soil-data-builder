@@ -13,6 +13,8 @@ What the app does, its rules and its outputs are documented in
 | File | Purpose |
 |------|---------|
 | `app.py` | Entry point: the Tkinter window, or headless with `--cli` |
+| `app_version.py` | The version number (`VERSION`), the one place it is set |
+| `CHANGELOG.md` | What changed in each version |
 | `build_database.py` | The engine: discovery, parsing, merging, database build, PDF export, CSV → GSA import |
 | `verify_db.py` | Sanity-check queries against a built `soil_investigation.db` (needs _Also write .db files_ / `--db`) |
 | `SoilDBBuilder.spec` | PyInstaller recipe for `SoilDBBuilder.exe` |
@@ -51,15 +53,31 @@ pyinstaller SoilDBBuilder.spec
 The result is `dist\SoilDBBuilder.exe`, a single windowed executable. Build it on
 Windows: PyInstaller does not cross-compile.
 
-## Releases
+## Versions and releases
 
-Publishing a GitHub release builds the exe automatically. The **Build Windows exe**
-workflow (`.github/workflows/build-exe.yml`) compiles `SoilDBBuilder.exe` from the
-release's tag on a Windows runner, checks that every `--cli` mode runs, and attaches
-the exe and its `.sha256` checksum to the release a few minutes after publishing.
+The version lives in `app_version.py` and shows in the window title, in the first
+line of every report file, and in the exe's **Properties > Details**. Each version's
+changes are listed in `CHANGELOG.md`.
 
-It can also be run by hand from the **Actions** tab (**Run workflow**); the exe is
-then kept as a downloadable workflow artifact for 30 days instead.
+To release a new version:
 
-The newest release's exe is always at
-<https://github.com/Axumen/soil-data-builder/releases/latest/download/SoilDBBuilder.exe>.
+1. Set `VERSION` in `app_version.py` (MAJOR.MINOR.PATCH: PATCH for fixes, MINOR for
+   new features, MAJOR when existing files or folders must be used differently) and
+   add its entry to `CHANGELOG.md`.
+2. Merge into `main`.
+3. Publish a GitHub release tagged `v` + that version (e.g. `v1.1.0`), with its
+   `CHANGELOG.md` entry as the notes.
+
+Publishing the release runs the **Build Windows exe** workflow
+(`.github/workflows/build-exe.yml`): it compiles the exe from the release's tag on a
+Windows runner, checks that every `--cli` mode runs and that the exe reports the
+right version, and attaches `SoilDBBuilder-v<version>.exe` and its `.sha256`
+checksum to the release a few minutes later. If the tag does not match
+`app_version.py`, the build stops before compiling and nothing is attached.
+
+The workflow can also be run by hand from the **Actions** tab (**Run workflow**);
+the exe is then kept as a workflow artifact named `SoilDBBuilder-v<version>-<commit>`
+for 30 days.
+
+The newest release is always at
+<https://github.com/Axumen/soil-data-builder/releases/latest>.

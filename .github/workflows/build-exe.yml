@@ -1,7 +1,9 @@
 name: Build Windows exe
 
-# Publishing a GitHub release builds SoilDBBuilder.exe from the release's tag on a
-# Windows runner and attaches it (plus a .sha256 checksum) to that release.
+# Publishing a GitHub release builds the exe from the release's tag on a Windows
+# runner and attaches it to that release as SoilDBBuilder-v<version>.exe (plus a
+# .sha256 checksum). The version comes from app_version.py, and the release's tag
+# must be 'v' + that version, or the build stops before compiling.
 # Run it by hand from the Actions tab to get the exe as a workflow artifact instead.
 on:
   release:
@@ -22,6 +24,22 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
+
+      - name: Read the version
+        shell: pwsh
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          $version = (python -c "from app_version import VERSION; print(VERSION)").Trim()
+          if ($env:GITHUB_EVENT_NAME -eq 'release' -and $env:TAG -ne "v$version") {
+            throw ("Release tag '$env:TAG' does not match app_version.py (v$version). " +
+                   "Set VERSION in app_version.py to the release's version, or tag the release v$version.")
+          }
+          $sha = $env:GITHUB_SHA.Substring(0, 7)
+          "VERSION=$version" >> $env:GITHUB_ENV
+          "EXE_NAME=SoilDBBuilder-v$version.exe" >> $env:GITHUB_ENV
+          "ARTIFACT_NAME=SoilDBBuilder-v$version-$sha" >> $env:GITHUB_ENV
+          "Building SoilDBBuilder **v$version** from ``$sha``" >> $env:GITHUB_STEP_SUMMARY
 
       - name: Install dependencies
         run: python -m pip install -r requirements.txt
@@ -48,14 +66,25 @@ jobs:
           }
           $reports = @(Get-ChildItem $dir -Filter 'soil_db_*_report.txt')
           if ($reports.Count -ne 5) { throw "expected 5 report files, found $($reports.Count)" }
+          foreach ($r in $reports) {
+            $first = (Get-Content $r.FullName -TotalCount 1)
+            if ($first -ne "SoilDBBuilder v$env:VERSION") { throw "$($r.Name) starts with '$first'" }
+          }
           Get-Content (Join-Path $dir 'soil_db_build_report.txt') -Tail 3
+          # the version must also be in the exe's Windows file properties
+          $info = (Get-Item dist\SoilDBBuilder.exe).VersionInfo
+          if ($info.ProductVersion -ne $env:VERSION -or $info.FileVersion -ne $env:VERSION) {
+            throw "exe properties say ProductVersion '$($info.ProductVersion)', FileVersion '$($info.FileVersion)'"
+          }
+          Write-Host "exe properties: $($info.FileDescription) $($info.ProductVersion)"
 
-      - name: Write checksum
+      - name: Name it with the version and write its checksum
         shell: pwsh
         run: |
-          $hash = (Get-FileHash dist\SoilDBBuilder.exe -Algorithm SHA256).Hash.ToLower()
-          [IO.File]::WriteAllText("$PWD\dist\SoilDBBuilder.exe.sha256", "$hash  SoilDBBuilder.exe`n")
-          "SoilDBBuilder.exe SHA-256: ``$hash``" >> $env:GITHUB_STEP_SUMMARY
+          Copy-Item dist\SoilDBBuilder.exe "dist\$env:EXE_NAME"
+          $hash = (Get-FileHash "dist\$env:EXE_NAME" -Algorithm SHA256).Hash.ToLower()
+          [IO.File]::WriteAllText("$PWD\dist\$env:EXE_NAME.sha256", "$hash  $env:EXE_NAME`n")
+          "$env:EXE_NAME SHA-256: ``$hash``" >> $env:GITHUB_STEP_SUMMARY
 
       - name: Attach to the release
         if: github.event_name == 'release'
@@ -64,15 +93,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event.release.tag_name }}
         run: |
-          gh release upload $env:TAG dist\SoilDBBuilder.exe dist\SoilDBBuilder.exe.sha256 `
+          gh release upload $env:TAG "dist\$env:EXE_NAME" "dist\$env:EXE_NAME.sha256" `
             --clobber --repo $env:GITHUB_REPOSITORY
 
       - name: Keep as a workflow artifact
         if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v6
         with:
-          name: SoilDBBuilder-exe
+          name: ${{ env.ARTIFACT_NAME }}
           path: |
-            dist/SoilDBBuilder.exe
-            dist/SoilDBBuilder.exe.sha256
+            dist/${{ env.EXE_NAME }}
+            dist/${{ env.EXE_NAME }}.sha256
           retention-days: 30

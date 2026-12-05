@@ -47,6 +47,7 @@ import tkinter as tk
 from tkinter import filedialog, scrolledtext, ttk
 
 import build_database as bd
+from app_version import VERSION
 
 
 def _parse_include(argv):
@@ -129,6 +130,7 @@ def _cli():
         include = _parse_include(args)
         text, db_path = bd.run(include=include, out_dir=out_dir, write_db=write_db)
         report_path = os.path.join(base, "soil_db_build_report.txt")
+    text = "SoilDBBuilder v%s\n\n%s" % (VERSION, text)
     with open(report_path, "w", encoding="utf-8") as f:
         f.write(text)
     try:
@@ -354,7 +356,7 @@ def _gui():
     class App:
         def __init__(self, root):
             self.root = root
-            root.title("Soil Investigation \u2014 Excel Tools")
+            root.title("Soil Investigation \u2014 Excel Tools  (v%s)" % VERSION)
             root.geometry("900x690")
             root.minsize(820, 590)
 
@@ -369,8 +371,12 @@ def _gui():
             # ------------------------------------------------------------------
             top = ttk.Frame(root, padding=(12, 10, 12, 2))
             top.pack(fill="x")
-            ttk.Label(top, text="Soil Investigation \u2014 Excel Tools",
-                      font=("Segoe UI", 11, "bold")).pack(anchor="w")
+            title = ttk.Frame(top)
+            title.pack(fill="x")
+            ttk.Label(title, text="Soil Investigation \u2014 Excel Tools",
+                      font=("Segoe UI", 11, "bold")).pack(side="left")
+            ttk.Label(title, text="v" + VERSION,
+                      foreground="#555").pack(side="right")
 
             folders = ttk.Frame(top)
             folders.pack(fill="x", pady=(6, 0))
