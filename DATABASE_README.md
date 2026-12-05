@@ -127,13 +127,15 @@ The **Export PDF** button (or `--export-pdf`) converts each workbook to its own 
 Other workbooks (NMC, LLPL, …) are ignored by the export.
 
 A UCT workbook is any `.xlsx` whose name has **`UCT` right after the borehole
-id**, followed by whatever was tested and the sample, in any words:
+id**, followed by whatever was tested, the sample and, if you like, its depth:
 
 | File name | Shown as |
 |---|---|
 | `BH-01 - UCT ROCK cs-09.xlsx` | UCT cs-9 |
 | `BH-01 - UCT UDS uds-01.xlsx` | UCT uds-1 |
 | `BH-01 - UCT BASALT cs-11.xlsx` | UCT cs-11 |
+| `BH-01 - UCT ROCK cs-1 (1.00-2.00).xlsx` | UCT cs-1 (1.00-2.00) |
+| `BH-01 - UCT ROCK cs-1 (3.00).xlsx` | UCT cs-1 (3.00) |
 | `BH-01 - UCT ROCK cs-9 Latest.xlsx` | UCT cs-9 |
 | `BH-01 - UCT ROCK.xlsx` (no sample) | UCT |
 | `BH-01 - xUCT ROCK cs-09.xlsx` | **not exported**: an x in front of UCT sets a file aside |
@@ -143,6 +145,14 @@ id**, followed by whatever was tested and the sample, in any words:
   (`cs-09`, `cs9`, `uds - 1`); leading zeros don't count, so `cs-09` is cs-9. It
   decides the order in `BH-X.pdf`: UCT files go by sample number. A name without
   a sample code is exported too, labelled just `UCT`, and goes first.
+- The depth is optional and goes in brackets after the sample: a range
+  `(1.00-2.00)` or a single depth `(1.00)`. Write it with decimals (`1.00`, not
+  `1`), so a bracketed copy number like `(2)` is not taken for a depth; `m` after
+  the numbers, `to`, `~` or a long dash between them are fine and shown as
+  `1.00-2.00`. Samples with the same number go shallowest first, those without
+  a depth before them. So `cs-1 (1.00-2.00)` and `cs-01 (5.00-6.50)` are two
+  samples, in that order; only two files with the same sample **and** depth
+  (or both without one) are the same sample twice.
 - The blank template (`BH-xx - UCT ROCK cs-xx Latest.xlsx`) is skipped because
   `xx` is not a borehole number.
 - A Windows copy such as `BH-01 - UCT ROCK cs-9 - Copy.xlsx` **is** picked up and
@@ -181,9 +191,9 @@ borehole it found, with the files each one has:
 - **Contents of BH-X.pdf** picks which file types go into `BH-X.pdf` (the ticks)
   and in which order (the arrows). The default order is **Boring Log → GSA →
   UCT**; **Default order** puts it back. Within a type, GSA files go by number
-  (GSA1, GSA2, …) and UCT files by sample number (cs-9 before cs-10). Every
-  selected workbook is still exported to its own PDF either way; the ticks only
-  decide what is combined. Untick **Merge…** to skip merging altogether.
+  (GSA1, GSA2, …) and UCT files by sample number (cs-9 before cs-10), then
+  depth. Every selected workbook is still exported to its own PDF either way;
+  the ticks only decide what is combined. Untick **Merge…** to skip merging altogether.
 - **Cancel** (or Esc) exports nothing and forgets the ticks you changed. After an
   **Export**, the window remembers your choices until the app is closed:
   boreholes you left out stay unticked next time, newly found ones start ticked.
@@ -616,7 +626,7 @@ Searches the workspace **and one level of subfolders** for `*.xlsx` files matchi
 ```
 {BH id}-{number1} - {Test id}{number}.xlsx      e.g.  BH-01 - NMC1.xlsx, P-145 - GSA2.xlsx
 {BH id}-{number1} - Boring Log.xlsx             e.g.  BH-1 - Boring Log.xlsx
-{BH id}-{number1} - UCT {anything}.xlsx        e.g.  P-145 - UCT ROCK cs-3.xlsx, BH-01 - UCT UDS uds-01.xlsx
+{BH id}-{number1} - UCT {anything}.xlsx        e.g.  P-145 - UCT ROCK cs-3.xlsx, BH-01 - UCT UDS uds-01 (1.00-2.00).xlsx
 ```
 
 - The **borehole id is read from the file name**, not the folder: any letters, a

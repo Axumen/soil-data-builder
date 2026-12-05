@@ -13,8 +13,17 @@ in the first line of every report file, and in the exe's Properties > Details.
   and merged like `BH-01 - UCT ROCK cs-09.xlsx`. The sample code is read wherever
   it is (`cs-09`, `uds-01`, `ss-3`). A file with an x in front of UCT
   (`BH-01 - xUCT ROCK cs-09.xlsx`) is set aside and not exported.
+- **A UCT file name can carry the sample's depth** after the sample:
+  `BH-01 - UCT ROCK cs-1 (1.00-2.00).xlsx` or `BH-01 - UCT ROCK cs-1 (1.00).xlsx`.
+  It is shown in the labels (`UCT cs-1 (1.00-2.00)`), and samples with the same
+  number are merged shallowest first, so `cs-1` and `cs-01` at different depths
+  are told apart.
 - The file type is now called **UCT** instead of "UCT rock" (in the export window
   and the report), since it covers soil (UDS) samples too.
+
+### Fixed
+- In the export progress, a borehole with many workbooks wraps its labels onto
+  more lines instead of cutting off the long ones.
 
 ## 1.2.0 (2026-12-05)
 

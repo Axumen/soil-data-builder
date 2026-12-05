@@ -122,6 +122,14 @@ UCT_PATTERN = re.compile(
 # The sample in the rest of a UCT name: the first ss / cs / uds code with a number
 # ('cs-09', 'uds-01', 'cs9', 'CS - 11'), not part of a longer word.
 UCT_SAMPLE = re.compile(r"(?<![A-Za-z])(?P<stype>ss|cs|uds)\s*-?\s*(?P<snum>\d+)", re.IGNORECASE)
+# The sample's depth, optional, in brackets after it: '(1.00-2.00)' or '(1.00)'
+# ('(1.00 m - 2.00 m)', '(1.00 to 2.00)' too). The numbers need their decimals, so
+# a Windows copy's '(2)' is not taken for a depth. It tells apart two files of the
+# same sample number (cs-1 and cs-01) and orders them, shallowest first.
+UCT_DEPTH = re.compile(
+    r"\(\s*(?P<top>\d+\.\d+)\s*m?\s*"
+    r"(?:(?:-|\u2013|\u2014|~|to)\s*(?P<bottom>\d+\.\d+)\s*m?\s*)?\)",
+    re.IGNORECASE)
 
 # Text tokens allowed in the ll/pl/pi columns instead of a number. A long phrase can
 # be split across the ll/pl/pi cells, so its individual words are matched too.
@@ -595,10 +603,19 @@ def discover_pdf_targets(base_dir=None):
         mu = UCT_PATTERN.match(name)
         if mu:
             bh = "%s-%02d" % (mu.group("prefix").upper(), int(mu.group("bnum")))
-            ms = UCT_SAMPLE.search(mu.group("rest"))
+            rest = mu.group("rest")
+            ms = UCT_SAMPLE.search(rest)
             sample = "%s-%d" % (ms.group("stype").lower(), int(ms.group("snum"))) if ms else ""
+            md = UCT_DEPTH.search(rest, ms.end() if ms else 0)
+            if md:
+                top, bottom = md.group("top"), md.group("bottom")
+                depth = "%s-%s" % (top, bottom) if bottom else top
+                depth_key = (float(top), float(bottom or top))
+            else:
+                depth, depth_key = "", ()
             targets.append(dict(path=path, kind="uct", bh=bh, sheet="graph",
                                 num=int(ms.group("snum")) if ms else 0, sample=sample,
+                                depth=depth, depth_key=depth_key,
                                 label=os.path.splitext(name)[0]))
             continue
         mg = FILE_PATTERN.match(name)
@@ -613,7 +630,13 @@ def discover_pdf_targets(base_dir=None):
 
 
 def _pdf_merge_order(t):
-    return (bh_sort_key(t["bh"]), PDF_KINDS.index(t["kind"]), t["num"], t["path"])
+    return (bh_sort_key(t["bh"]), PDF_KINDS.index(t["kind"])) + _in_kind_order(t)
+
+
+def _in_kind_order(t):
+    """Order within a file type: GSA by number, UCT by sample number, then depth
+    (cs-1 at 1.00 m before cs-1 at 5.00 m; no depth first)."""
+    return (t["num"], t.get("depth_key", ()), t["path"])
 
 
 # File types the PDF export handles, in merge order, and their display names.
@@ -645,11 +668,13 @@ def bh_id(text):
 
 
 def pdf_file_label(target):
-    """Short name of an export target: 'Boring Log', 'GSA1', 'UCT cs-9', ..."""
+    """Short name of an export target: 'Boring Log', 'GSA1', 'UCT cs-9',
+    'UCT cs-1 (1.00-2.00)', ..."""
     if target["kind"] == "boring":
         return "Boring Log"
     if target["kind"] == "uct":
-        return ("UCT " + target["sample"]) if target["sample"] else "UCT"
+        return " ".join(x for x in ("UCT", target["sample"],
+                                    "(%s)" % target["depth"] if target.get("depth") else "") if x)
     return "GSA%d" % target["num"]
 
 
@@ -975,7 +1000,7 @@ def export_pdf(base_dir=None, out_dir=None, merge=True, boreholes=None,
             # ---- merge this borehole's PDFs right away ----
             bh = k[1]
             items = sorted((x for x in produced if x[0]["kind"] in kinds),
-                           key=lambda x: (kinds.index(x[0]["kind"]), x[0]["num"], x[0]["path"]))
+                           key=lambda x: (kinds.index(x[0]["kind"]),) + _in_kind_order(x[0]))
             without = [t for t in lost if t["kind"] in kinds]
             if len(items) < 2:
                 why = ("1 PDF" if items else "no PDF of the chosen types" if produced

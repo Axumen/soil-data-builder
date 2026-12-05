@@ -614,7 +614,7 @@ def _gui():
             row["probs"] = tk.Frame(f, background=self.WHITE)
             row["probs"].grid(row=1, column=1, columnspan=2, sticky="ew", padx=(0, 10))
             tk.Frame(self.inner, height=1, background="#eceef1").pack(fill="x")
-            row["chip_w"], row["flow_w"] = [], 0
+            row["chip_w"], row["lines"], row["flow_w"] = [], [], 0
             for fp in b["files"]:
                 self.files[fp["path"]] = dict(fp, key=b["key"], state="queued",
                                               skipped=[], error="")
@@ -649,7 +649,7 @@ def _gui():
         # ---- one row's three cells -------------------------------------------
         def _render_chips(self, row):
             self._clear(row["chips"])
-            row["chip_w"] = []
+            row["chip_w"], row["lines"] = [], []
             for path in row["files"]:
                 f = self.files[path]
                 sym, bg, bd_, fg = self.STATES[f["state"]]
@@ -674,13 +674,21 @@ def _gui():
             if width == row["flow_w"] and row["chip_w"] and row["chip_w"][0].winfo_manager():
                 return
             row["flow_w"] = width
-            x = r = c = 0
+            # one frame per line: a grid would share column widths between the
+            # lines and cut off a long label such as 'UCT cs-1 (1.00-2.00)'
+            for line in row["lines"]:
+                line.destroy()
+            row["lines"], x = [], 0
             for chip in row["chip_w"]:
                 w = chip.winfo_reqwidth() + 6
-                if c and x + w > width:
-                    r, c, x = r + 1, 0, 0
-                chip.grid(row=r, column=c, padx=(0, 6), pady=3, sticky="w")
-                x, c = x + w, c + 1
+                if not row["lines"] or (x and x + w > width):
+                    line = tk.Frame(row["chips"], background=row["chips"]["background"])
+                    line.pack(anchor="w")
+                    row["lines"].append(line)
+                    x = 0
+                chip.pack(in_=row["lines"][-1], side="left", padx=(0, 6), pady=3)
+                chip.lift()                     # above its line frame, made after it
+                x += w
 
         def _render_merge(self, row):
             cell = row["mcell"]
