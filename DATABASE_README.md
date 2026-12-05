@@ -58,7 +58,9 @@ job**, and a shared log pane:
 - **Database** — the `NMC` / `LLPL` / `GSA` include checkboxes (all on by default)
   plus **Build Database**.
 - **Export PDF** — **Export PDF…**, which finds the workbooks first and then asks
-  which boreholes to export and what the merged PDFs contain (see below).
+  which boreholes to export and what the merged PDFs contain. Once an export has
+  started, the tab shows its progress per borehole instead of the log pane, with
+  **Re-export failed** for what went wrong (see below).
 - **Boring Log** — two independent actions: **Extract Boring Log N-Values** and
   **Merge Boring Log with GSA** (see the merged-build section below).
 - **Import → GSA** — the **CSV source** switch (plain / merged build), **Dry run**,
@@ -68,7 +70,10 @@ Each tab carries only the controls its own action uses, so `Dry run` can't be
 mistaken for a build option and the `Include` checkboxes can't be mistaken for
 something the PDF export honours. The log pane sits outside the tabs on purpose:
 a report survives a tab switch, and the import tab's **live filter** keeps
-re-rendering the same report in place (no re-run).
+re-rendering the same report in place (no re-run). The one exception is the
+**Export PDF** tab after an export has started: its progress view takes the log
+pane's place (its **Show details** holds the same report), and the log pane comes
+back on the other tabs.
 
 Drop the exe in the project folder, next to the borehole folders, and run it:
 
@@ -167,6 +172,47 @@ borehole it found, with the files each one has:
   boreholes you left out stay unticked next time, newly found ones start ticked.
 - If nothing is found, the log says so and no window opens.
 
+### Following the export
+
+When **Export** is pressed, the tab shows the export as it happens instead of a
+stream of text:
+
+```
+  ◐ Exporting  BH-07 - Boring Log.xlsx      ✓ 9 exported  ⚠ 1 sheet left out  ✕ 0 failed  3 of 5 merged
+  ████████████████████████████████░░░░░░░░░░░░░░░          10 of 15 workbooks · about 45 s left
+  ┌──────────┬─────────────────────────────────────────┬──────────────────────────────────────┐
+  │ Borehole │ Workbooks → PDF  (output folder)        │ Merged PDF  (merged folder)          │
+  │ BH-01    │ ✓ Boring Log  ✓ GSA1  ✓ GSA2  ✓ UCT cs-9 │ ✓ BH-01.pdf  14 pages        [Open] │
+  │ BH-03    │ ⚠ Boring Log  ✓ GSA1  ✓ GSA2             │ ✓ BH-03.pdf  11 pages        [Open] │
+  │          │ ⚠ Sheet 'Sheet3' left out of the Boring Log PDF                                  │
+  │          │   Excel could not print it (…). The other sheets are in the PDF; check …         │
+  │ BH-07    │ ◐ Boring Log  ○ GSA1  ○ UCT cs-2         │ merged once its 3 workbooks are done │
+  │ P-145    │ ○ Boring Log                             │ only 1 PDF, nothing to merge         │
+  └──────────┴─────────────────────────────────────────┴──────────────────────────────────────┘
+  [▸ Show details]  the full report, as text                 [Re-export failed]  [Export PDF…]
+```
+
+- Each workbook is a label that goes from **○ waiting** to **◐ exporting** to
+  **✓ done**, **⚠ sheet left out** or **✕ failed**. The bar shows the same, and
+  the time left is estimated from the workbooks done so far.
+- Each borehole is **merged as soon as its own workbooks are done**, so its
+  `BH-X.pdf` (with its page count and an **Open** button) appears while the rest
+  is still exporting.
+- A problem is explained in plain words **under its borehole**, with what to do
+  about it. A merged PDF that is missing a failed workbook says so
+  (`4 pages, no Boring Log`), instead of looking complete.
+- When it is done, the top line says how many things to check and where
+  (`Finished — 2 things to check (BH-03, BH-07)`).
+- **Show details** opens the full text report underneath (the same report the
+  command line writes). The other tabs keep the shared log pane, which gets a
+  copy of the report too.
+- **Re-export failed (N)** exports only the workbooks that failed, with the same
+  folders and choices as the export it belongs to, then merges those boreholes
+  again from their PDFs, the new ones and the ones already exported. A merged PDF
+  that could not be written (open in a viewer) is merged again the same way. Close
+  the PDF viewer (or fix the workbook) first. A sheet left out is not a failure,
+  so it is not re-exported: fix the sheet, then export that borehole again.
+
 On the command line the same choices are `--boreholes` (comma-separated BH ids,
 `BH-7` and `BH-07` both work; unknown ids are listed as `not found`) and
 `--merge-include` (any of `boring`, `gsa`, `uct`, in the order they should appear;
@@ -203,9 +249,20 @@ A `FAILED` line shows Excel's own message. Two causes get special handling:
   Fix or delete that sheet and export again for the complete log. In this
   fallback, header/footer page numbers count each sheet separately.
 
+When a workbook fails, its borehole is still merged from the PDFs that did export,
+and the report says what is missing:
+
+```
+merged 2 PDF(s) -> BH-07.pdf  (4 pages: BH-07 - GSA1.pdf, BH-07 - UCT ROCK cs-2.pdf)
+  ! without BH-07 - Boring Log.xlsx: not exported
+```
+
+In the window, **Re-export failed** then exports the failed workbook and merges
+`BH-07.pdf` again, complete.
+
 ### Merging per borehole
 
-After exporting, the PDFs belonging to the **same borehole** (same folder **and**
+As soon as a borehole's workbooks are exported, its PDFs (same folder **and**
 same BH id) are combined into one file, `BH-X.pdf`, in the **merged folder** (by
 default the exe's folder, just outside the borehole folders). By default it holds
 the **boring log first, then GSA1, GSA2, … in numeric order, then the UCT rock
@@ -230,7 +287,10 @@ BH-03: no PDF of the chosen types - nothing to merge
   disambiguated with the folder name (`BH-01 (Folder).pdf`) rather than silently
   merging two projects together. The individual PDFs are too: the second
   folder's `BH-01 - GSA1.xlsx` becomes `BH-01 - GSA1 (Folder).pdf`, so neither
-  overwrites the other.
+  overwrites the other. These names are worked out over every workbook found,
+  so they are the same whichever boreholes are ticked: exporting only the second
+  folder's BH-01 still writes `BH-01 (Folder).pdf`, never over the first one's
+  `BH-01.pdf`.
 - Untick **Merge each borehole's PDFs** in the export window (or pass
   `--no-merge-pdf` on the CLI) to keep only the individual PDFs.
 

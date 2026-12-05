@@ -5,6 +5,30 @@ What changed in each released version of SoilDBBuilder. The version is set in
 `SoilDBBuilder-v<version>.exe`. The running version shows in the window title,
 in the first line of every report file, and in the exe's Properties > Details.
 
+## Unreleased
+
+### Added
+- **Export progress you can read at a glance.** While exporting, the Export PDF
+  tab shows one row per borehole with a label per workbook (waiting, exporting,
+  done, sheet left out, failed), a progress bar with the time left, and each
+  merged `BH-X.pdf` with its page count and an **Open** button. Problems are
+  explained in plain words under their borehole, with what to do. The text report
+  is still there under **Show details**.
+- **Re-export failed** button: exports only the workbooks that failed (and
+  re-merges merged PDFs that could not be written), then merges those boreholes
+  again with the PDFs already exported.
+
+### Changed
+- Each borehole is merged as soon as its own workbooks are exported, instead of
+  all at the end.
+- A merged PDF missing a workbook that failed now says so: `! without <workbook>:
+  not exported` in the report, `no Boring Log` in the window.
+
+### Fixed
+- Exporting only some boreholes could give a second folder's borehole the plain
+  names: exporting only `ProjB\BH-01` wrote `BH-01.pdf`, over the main folder's
+  `BH-01.pdf`. PDF names no longer depend on which boreholes are ticked.
+
 ## 1.1.0 (2026-12-05)
 
 ### Added

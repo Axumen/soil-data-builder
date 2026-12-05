@@ -16,7 +16,9 @@ Run --cli --export-pdf -> exports boring-log (all sheets), GSA (GRAPH sheet only
                        export only those boreholes, and --merge-include
                        boring,gsa,uct to choose what the merged PDFs hold, in that
                        order (the default order).
-                       (In the GUI, Export PDF... asks for the same choices.)
+                       (In the GUI, Export PDF... asks for the same choices, then
+                       shows the export's progress per borehole in its tab, with
+                       Re-export failed for the workbooks that did not export.)
 Run --cli --apply-csv  -> pushes the edited CSV back into the GSA workbooks
                        (optional: --dry-run, --csv <path>, --out <folder>).
 In the GUI the **Boring Log** tab has two independent actions:
@@ -39,12 +41,15 @@ merged folder (default: the exe's own folder, next to the borehole folders).
 """
 
 import os
+import queue
 import sys
 import threading
+import time
 import traceback
 
 import tkinter as tk
-from tkinter import filedialog, scrolledtext, ttk
+import tkinter.font
+from tkinter import filedialog, messagebox, scrolledtext, ttk
 
 import build_database as bd
 from app_version import VERSION
@@ -353,6 +358,565 @@ def _gui():
             self.win.grab_release()
             self.win.destroy()
 
+    class PdfProgressView(ttk.Frame):
+        """The Export PDF tab during and after an export: what Excel is doing now,
+        counts and a progress bar, then one row per borehole with a label per
+        workbook (waiting / exporting / done / sheet left out / failed) and its
+        merged PDF. A problem is explained in plain words under its borehole; the
+        text report is behind 'Show details'.
+
+        Fed by export_pdf's progress events (see bd.export_pdf): begin(), then
+        event() for each, then finish().
+        """
+        WHITE, ACTIVE = "#ffffff", "#f2f6fd"
+        BLUE, AMBER, RED, GREY = "#1d4ea3", "#a15c00", "#9b1c1c", "#555b63"
+        # workbook state: (symbol, background, border, text colour)
+        STATES = {
+            "queued": ("\u25cb", "#ffffff", "#c3c7cd", "#555b63"),
+            "running": ("\u25d0", "#ffffff", "#2563c9", "#1d4ea3"),
+            "done": ("\u2713", "#eaf0fb", "#c3d3f1", "#1d4ea3"),
+            "partial": ("\u26a0", "#fff3dd", "#e9b866", "#7a4300"),
+            "failed": ("\u2715", "#fbe9e7", "#e3a299", "#8f1d18"),
+        }
+        BAR = {"done": "#2563c9", "partial": "#f0a531", "failed": "#7a1515",
+               "running": "#9dbcf0"}
+        SPIN = "\u25d0\u25d3\u25d1\u25d2"
+        STOPPED = "the export stopped before this workbook was done"
+        BH_W, MERGED_W = 96, 300           # fixed widths of the outer columns
+
+        def __init__(self, parent, on_export, on_retry, on_open):
+            super().__init__(parent)
+            self.on_open = on_open
+            self.rows, self.files, self.keys = {}, {}, []
+            self.running = False
+            self._spin = 0
+            self.font = tk.font.nametofont("TkDefaultFont").actual()
+            self.bold = (self.font["family"], self.font["size"], "bold")
+
+            # --- what is happening, the counts and the bar ---------------------
+            head = ttk.Frame(self)
+            head.pack(fill="x")
+            big = (self.font["family"], self.font["size"] + 2)
+            # the counts are packed first: in a narrow window the end of the
+            # title gives way, not the counts
+            counts = ttk.Frame(head)
+            counts.pack(side="right")
+            self.icon = ttk.Label(head, font=big, width=2)
+            self.icon.pack(side="left")
+            self.title = ttk.Label(head, font=big)
+            self.title.pack(side="left")
+            self.name = ttk.Label(head, font=(big[0], big[1], "bold"))
+            self.name.pack(side="left")
+            self.after_name = ttk.Label(head, font=big)
+            self.after_name.pack(side="left")
+            self.count = {}
+            for key, sym, colour in (("done", "\u2713", "#2563c9"),
+                                     ("partial", "\u26a0", self.AMBER),
+                                     ("failed", "\u2715", self.RED),
+                                     ("merged", "", None)):
+                if sym:
+                    ttk.Label(counts, text=sym, foreground=colour).pack(side="left",
+                                                                         padx=(14, 3))
+                self.count[key] = ttk.Label(counts, foreground="#3d434a")
+                self.count[key].pack(side="left", padx=(0 if sym else 14, 0))
+            barrow = ttk.Frame(self)
+            barrow.pack(fill="x", pady=(6, 0))
+            self.eta = ttk.Label(barrow, foreground="#3d434a")
+            self.eta.pack(side="right", padx=(12, 0))
+            bg = ttk.Style().lookup("TFrame", "background") or "#f0f0f0"
+            self.bar = tk.Canvas(barrow, height=10, highlightthickness=0, borderwidth=0,
+                                 background=bg)
+            self.bar.pack(side="left", fill="x", expand=True)
+            self.bar.bind("<Configure>", lambda e: self._draw_bar())
+
+            # --- bottom row (packed before the list, so the list shrinks) -------
+            self.bottom = ttk.Frame(self)
+            self.bottom.pack(side="bottom", fill="x", pady=(8, 0))
+            self.toggle = ttk.Button(self.bottom, command=self.toggle_details)
+            self.toggle.pack(side="left")
+            ttk.Label(self.bottom, text="the full report, as text",
+                      foreground=self.GREY).pack(side="left", padx=8)
+            self.export_btn = ttk.Button(self.bottom, text="Export PDF\u2026",
+                                         command=on_export)
+            self.export_btn.pack(side="right")
+            self.retry_btn = ttk.Button(self.bottom, text="Re-export failed",
+                                        command=on_retry)
+            self.retry_btn.pack(side="right", padx=(0, 6))
+            self.details = ttk.Frame(self)        # shown under the bottom row
+            self.log = scrolledtext.ScrolledText(self.details, wrap="none", height=6,
+                                                 font=("Consolas", 9), state="disabled")
+            hbar = ttk.Scrollbar(self.details, orient="horizontal", command=self.log.xview)
+            self.log.configure(xscrollcommand=hbar.set)
+            hbar.pack(side="bottom", fill="x")
+            self.log.pack(fill="both", expand=True)
+            self._details_open = False
+            self.toggle.config(text="\u25b8  Show details")
+
+            # --- the boreholes: a white list that scrolls ----------------------
+            box = tk.Frame(self, background="#c9ccd1")
+            box.pack(fill="both", expand=True, pady=(10, 0))
+            inside = tk.Frame(box, background=self.WHITE)
+            inside.pack(fill="both", expand=True, padx=1, pady=1)
+            area = tk.Frame(inside, background=self.WHITE)
+            vbar = ttk.Scrollbar(area, orient="vertical")
+            hdr = tk.Frame(inside, background="#f3f4f6")
+            hdr.pack(fill="x", padx=(0, vbar.winfo_reqwidth()))
+            self._columns(hdr)
+            for c, text in enumerate(("Borehole", "Workbooks \u2192 PDF  (output folder)",
+                                      "Merged PDF  (merged folder)")):
+                tk.Label(hdr, text=text, background="#f3f4f6", foreground="#3d434a",
+                         font=self.bold, anchor="w").grid(
+                    row=0, column=c, sticky="w", pady=4, padx=(10, 6) if c == 0 else
+                    (0, 0) if c == 1 else (6, 10))
+            tk.Frame(inside, height=1, background="#e1e4e8").pack(fill="x")
+            area.pack(fill="both", expand=True)
+            self.canvas = tk.Canvas(area, highlightthickness=0, borderwidth=0,
+                                    background=self.WHITE, height=40)
+            vbar.configure(command=self.canvas.yview)
+            self.canvas.configure(yscrollcommand=vbar.set)
+            vbar.pack(side="right", fill="y")
+            self.canvas.pack(side="left", fill="both", expand=True)
+            self.inner = tk.Frame(self.canvas, background=self.WHITE)
+            self._win = self.canvas.create_window((0, 0), window=self.inner, anchor="nw")
+            self.inner.bind("<Configure>", lambda e: self.canvas.configure(
+                scrollregion=self.canvas.bbox("all")))
+            self.canvas.bind("<Configure>", lambda e: self.canvas.itemconfigure(
+                self._win, width=e.width))
+            wheel = lambda e: self.canvas.yview_scroll(
+                -1 if (getattr(e, "delta", 0) > 0 or e.num == 4) else 1, "units")
+            seqs = ("<MouseWheel>", "<Button-4>", "<Button-5>")
+            self.canvas.bind("<Enter>", lambda e: [self.bind_all(s, wheel) for s in seqs])
+            self.canvas.bind("<Leave>", lambda e: [self.unbind_all(s) for s in seqs])
+            self._update_buttons()
+
+        # ---- layout helpers ---------------------------------------------------
+        def _columns(self, f):
+            f.columnconfigure(0, minsize=self.BH_W)
+            f.columnconfigure(1, weight=1)
+            f.columnconfigure(2, minsize=self.MERGED_W)
+
+        def _label(self, parent, text, fg="#1f2328", bold=False, **kw):
+            return tk.Label(parent, text=text, foreground=fg, background=parent["background"],
+                            font=self.bold if bold else None, anchor="w", justify="left", **kw)
+
+        def _clear(self, w):
+            for c in w.winfo_children():
+                c.destroy()
+
+        def toggle_details(self):
+            self._details_open = not self._details_open
+            if self._details_open:
+                self.details.pack(side="bottom", fill="x", pady=(6, 0), before=self.bottom)
+                self.toggle.config(text="\u25be  Hide details")
+                self.log.see("end")
+            else:
+                self.details.pack_forget()
+                self.toggle.config(text="\u25b8  Show details")
+
+        def _log(self, line):
+            self.log.configure(state="normal")
+            self.log.insert("end", line + "\n")
+            self.log.see("end")
+            self.log.configure(state="disabled")
+
+        # ---- one run ------------------------------------------------------------
+        def begin(self, again):
+            """A new export (again=False: the list is rebuilt from its plan) or a
+            re-export of the failed workbooks (again=True: their rows update)."""
+            self.running, self.again, self.planned = True, again, False
+            self.t0, self.run_total, self.run_done = time.time(), 0, 0
+            self.log.configure(state="normal")
+            if again:
+                self.log.insert("end", "\n")
+            else:
+                self.log.delete("1.0", "end")
+                self.rows, self.files, self.keys = {}, {}, []
+                self._clear(self.inner)
+            self.log.configure(state="disabled")
+            self._set_title("\u25d0", "#2563c9", "Looking for the workbooks\u2026", "", "")
+            self.eta.config(text="")
+            self._refresh()
+
+        def event(self, ev):
+            kind = ev["event"]
+            if kind == "log":
+                self._log(ev["line"])
+            elif kind == "plan":
+                self._plan(ev)
+            elif kind == "file":
+                f = self.files.get(ev["path"])
+                if f is None:
+                    return
+                f["state"] = ev["state"]
+                f["skipped"] = ev.get("skipped") or []
+                f["error"] = ev.get("error", "")
+                row = self.rows[f["key"]]
+                if ev["state"] == "running":
+                    self._set_active(row)
+                    self._show(row)
+                    self._set_title(self.SPIN[self._spin], "#2563c9", "Exporting  ",
+                                    f["name"], "")
+                else:
+                    self.run_done += 1
+                self._render_chips(row)
+                self._render_problems(row)
+                self._refresh()
+            elif kind == "merge":
+                row = self.rows.get(ev["key"])
+                if row is None:
+                    return
+                row["merge"] = dict(ev)
+                self._render_merge(row)
+                self._render_problems(row)
+                self._refresh()
+
+        def _plan(self, ev):
+            self.run_total, self.planned = ev["total"], True
+            known = all(b["key"] in self.rows and all(f["path"] in self.files for f in b["files"])
+                        for b in ev["boreholes"])
+            if not (self.again and known):          # a new list
+                self.rows, self.files, self.keys = {}, {}, []
+                self._clear(self.inner)
+                for b in ev["boreholes"]:
+                    self._add_row(b)
+            for b in ev["boreholes"]:
+                row = self.rows[b["key"]]
+                for fp in b["files"]:
+                    if fp["export"]:
+                        self.files[fp["path"]].update(state="queued", skipped=[], error="")
+                row["merge"] = self._merge_plan(b, ev["merge"])
+                self._render_chips(row)
+                self._render_merge(row)
+                self._render_problems(row)
+            self._refresh()
+
+        def _merge_plan(self, b, merging):
+            if not merging:
+                return dict(state="off")
+            if b["to_merge"] < 2:
+                return dict(state="none", reason="1 PDF" if b["to_merge"] else
+                            "no PDF of the chosen types")
+            return dict(state="waiting", n=b["to_merge"])
+
+        def _add_row(self, b):
+            f = tk.Frame(self.inner, background=self.WHITE)
+            f.pack(fill="x")
+            self._columns(f)
+            row = dict(key=b["key"], name=b["name"], merged=b["merged"], frame=f,
+                       files=[fp["path"] for fp in b["files"]])
+            row["bh"] = self._label(f, b["name"], bold=True, wraplength=self.BH_W - 14)
+            row["bh"].grid(row=0, column=0, sticky="w", padx=(10, 4), pady=6)
+            row["chips"] = tk.Frame(f, background=self.WHITE)
+            row["chips"].grid(row=0, column=1, sticky="ew", pady=3)
+            row["chips"].bind("<Configure>", lambda e, r=row: self._flow(r))
+            row["mcell"] = tk.Frame(f, background=self.WHITE)
+            row["mcell"].grid(row=0, column=2, sticky="ew", padx=(6, 10), pady=3)
+            row["probs"] = tk.Frame(f, background=self.WHITE)
+            row["probs"].grid(row=1, column=1, columnspan=2, sticky="ew", padx=(0, 10))
+            tk.Frame(self.inner, height=1, background="#eceef1").pack(fill="x")
+            row["chip_w"], row["flow_w"] = [], 0
+            for fp in b["files"]:
+                self.files[fp["path"]] = dict(fp, key=b["key"], state="queued",
+                                              skipped=[], error="")
+            self.rows[b["key"]] = row
+            self.keys.append(b["key"])
+
+        def _set_active(self, active):
+            for row in self.rows.values():
+                bg = self.ACTIVE if row is active else self.WHITE
+                if row["frame"]["background"] != bg:
+                    self._paint(row["frame"], bg)
+
+        def _show(self, row):
+            """Scroll the list so that the borehole being exported is in view."""
+            self.inner.update_idletasks()
+            total = max(1, self.inner.winfo_height())
+            top = row["frame"].winfo_y()
+            bottom = top + row["frame"].winfo_height()
+            first, last = self.canvas.yview()
+            if top < first * total or bottom > last * total:
+                self.canvas.yview_moveto(max(0.0, (top - 4) / total))
+
+        def _paint(self, w, bg):
+            """Give a row and everything on its white background a new background."""
+            if hasattr(w, "st"):                # a workbook label keeps its colour
+                return
+            if isinstance(w, (tk.Frame, tk.Label)) and w["background"] in (self.WHITE, self.ACTIVE):
+                w.configure(background=bg)
+            for c in w.winfo_children():
+                self._paint(c, bg)
+
+        # ---- one row's three cells -------------------------------------------
+        def _render_chips(self, row):
+            self._clear(row["chips"])
+            row["chip_w"] = []
+            for path in row["files"]:
+                f = self.files[path]
+                sym, bg, bd_, fg = self.STATES[f["state"]]
+                if f["state"] == "running":
+                    sym = self.SPIN[self._spin]
+                chip = tk.Label(row["chips"], text="%s  %s" % (sym, f["label"]),
+                                background=bg, foreground=fg, padx=6, pady=0,
+                                font=self.bold if f["state"] == "running" else None,
+                                highlightthickness=1, highlightbackground=bd_,
+                                highlightcolor=bd_, borderwidth=0)
+                chip.st = f["state"]          # marks it as a chip, too
+                row["chip_w"].append(chip)
+            row["flow_w"] = 0
+            self._flow(row)
+
+        def _flow(self, row):
+            """Lay the workbook labels out left to right, wrapping to a new line
+            when the column is full."""
+            width = row["chips"].winfo_width()
+            if width <= 1:
+                width = 380
+            if width == row["flow_w"] and row["chip_w"] and row["chip_w"][0].winfo_manager():
+                return
+            row["flow_w"] = width
+            x = r = c = 0
+            for chip in row["chip_w"]:
+                w = chip.winfo_reqwidth() + 6
+                if c and x + w > width:
+                    r, c, x = r + 1, 0, 0
+                chip.grid(row=r, column=c, padx=(0, 6), pady=3, sticky="w")
+                x, c = x + w, c + 1
+
+        def _render_merge(self, row):
+            cell = row["mcell"]
+            self._clear(cell)
+            m = row["merge"]
+            st = m["state"]
+            if st == "done":
+                ok = not m.get("without")
+                self._label(cell, "\u2713" if ok else "\u26a0",
+                            fg="#2563c9" if ok else self.AMBER).pack(side="left")
+                self._label(cell, os.path.basename(m["path"]), bold=True).pack(
+                    side="left", padx=(4, 6))
+                note = "%d pages" % m["pages"]
+                if not ok:
+                    note += ", no " + ", ".join(m["without"])
+                self._label(cell, note, fg=self.GREY if ok else "#7a4300",
+                            wraplength=150).pack(side="left")
+                ttk.Button(cell, text="Open", width=6,
+                           command=lambda p=m["path"]: self.on_open(p)).pack(side="right")
+            elif st == "failed":
+                self._label(cell, "\u2715", fg=self.RED).pack(side="left")
+                self._label(cell, row["merged"], bold=True).pack(side="left", padx=(4, 6))
+                self._label(cell, "not merged", fg="#8f1d18").pack(side="left")
+            else:
+                text = {"off": "not merged (merging is off)",
+                        "waiting": "merged once its %d workbooks are done" % m.get("n", 0),
+                        "none": "%s, nothing to merge" % (
+                            "only 1 PDF" if m.get("reason") == "1 PDF" else m.get("reason", ""))
+                        }.get(st, "")
+                if st == "waiting" and not self.running:
+                    text = "not merged"
+                self._label(cell, text, fg=self.GREY, wraplength=self.MERGED_W - 16
+                            ).pack(side="left")
+
+        def _problems(self, row):
+            """(kind, title, text) for each thing to check in this borehole."""
+            out = []
+            m = row["merge"]
+            without = m.get("without") or [] if m.get("state") == "done" else []
+            for path in row["files"]:
+                f = self.files[path]
+                if f["error"] == self.STOPPED:  # the header explains it
+                    continue
+                pdf = os.path.basename(f["pdf"])
+                if f["state"] == "partial":
+                    names = ", ".join("'%s'" % s for s, _ in f["skipped"])
+                    many = len(f["skipped"]) > 1
+                    said = f["skipped"][0][1].strip().rstrip(".") if f["skipped"] else ""
+                    out.append(("partial",
+                                "Sheet%s %s left out of the %s PDF" % (
+                                    "s" if many else "", names, f["label"]),
+                                "Excel could not print %s (usually a blank leftover page or "
+                                "a broken print area%s). The other sheets are in the PDF; "
+                                "check %s in %s." % (
+                                    "them" if many else "it",
+                                    "; Excel said: %s" % said if said else "",
+                                    "those sheets" if many else "that sheet", f["name"])))
+                elif f["state"] == "failed":
+                    err = f["error"].strip()
+                    if "open in another program" in err:
+                        title = "%s not exported: its PDF is open in another program" % f["label"]
+                        text = "Close %s (a PDF viewer?), then use Re-export failed." % pdf
+                    else:
+                        title = "%s not exported" % f["label"]
+                        text = "Excel said: %s. Fix it in %s, then use Re-export failed." % (
+                            err.rstrip("."), f["name"])
+                    if f["label"] in without:
+                        text += " %s was merged without it." % os.path.basename(m["path"])
+                    out.append(("failed", title, text))
+            if m.get("state") == "failed":
+                err = m.get("error", "")
+                if "open in another program" in err:
+                    text = ("It is open in another program (a PDF viewer?). Close it, "
+                            "then use Re-export failed.")
+                else:
+                    text = "%s. Then use Re-export failed." % err.rstrip(".")
+                out.append(("failed", "%s not merged" % row["merged"], text))
+            return out
+
+        def _render_problems(self, row):
+            probs = row["probs"]
+            self._clear(probs)
+            problems = self._problems(row)
+            # An emptied frame keeps its old height in Tk, so take it out of the
+            # row while there is nothing to show (or the row keeps a blank gap).
+            if not problems:
+                probs.grid_remove()
+                return
+            probs.grid()
+            for kind, title, text in problems:
+                bg, bd_, sym, fg = (("#fdf1ef", "#ecb9b2", "\u2715", self.RED)
+                                    if kind == "failed" else
+                                    ("#fff8ea", "#efd3a0", "\u26a0", self.AMBER))
+                box = tk.Frame(probs, background=bg, highlightthickness=1,
+                               highlightbackground=bd_, highlightcolor=bd_)
+                box.pack(fill="x", pady=(0, 6))
+                self._label(box, sym, fg=fg).pack(side="left", anchor="n", padx=(8, 6),
+                                                  pady=4)
+                words = tk.Frame(box, background=bg)
+                words.pack(side="left", fill="x", expand=True, pady=4, padx=(0, 8))
+                self._label(words, title, bold=True, wraplength=560).pack(anchor="w")
+                body = self._label(words, text, fg="#3d434a", wraplength=560)
+                body.pack(anchor="w", fill="x")
+                words.bind("<Configure>", lambda e, ws=words: [
+                    c.configure(wraplength=max(200, e.width - 4)) for c in ws.winfo_children()])
+
+        # ---- the header -----------------------------------------------------------
+        def _set_title(self, sym, colour, before, name, after):
+            self.icon.config(text=sym, foreground=colour)
+            self.title.config(text=before)
+            self.name.config(text=name)
+            self.after_name.config(text=after)
+
+        def tally(self):
+            n = dict(done=0, partial=0, failed=0, running=0, queued=0)
+            for f in self.files.values():
+                n[f["state"]] += 1
+            merges = [r["merge"] for r in self.rows.values()]
+            n["merged"] = sum(m.get("state") == "done" for m in merges)
+            n["to_merge"] = sum(m.get("state") in ("done", "failed", "waiting") for m in merges)
+            n["merge_failed"] = sum(m.get("state") == "failed" for m in merges)
+            return n
+
+        def _refresh(self):
+            n = self.tally()
+            self.count["done"].config(text="%d exported" % (n["done"] + n["partial"]))
+            self.count["partial"].config(text="%d sheet%s left out" % (
+                n["partial"], "" if n["partial"] == 1 else "s"))
+            self.count["failed"].config(text="%d failed" % (n["failed"] + n["merge_failed"]))
+            self.count["merged"].config(
+                text=("%d of %d merged" % (n["merged"], n["to_merge"])) if self.running
+                else "%d merged" % n["merged"])
+            if self.running:
+                text = "%d of %d workbooks" % (min(self.run_done + 1, self.run_total),
+                                               self.run_total) if self.run_total else ""
+                if self.run_done and self.run_total > self.run_done:
+                    per = (time.time() - self.t0) / self.run_done
+                    text += "  \u00b7  about %s left" % _duration(
+                        per * (self.run_total - self.run_done))
+                self.eta.config(text=text)
+            self._draw_bar()
+            self._update_buttons()
+
+        def _draw_bar(self):
+            c = self.bar
+            c.delete("all")
+            w, h = c.winfo_width(), 10
+            c.create_rectangle(0, 0, w, h, fill="#dfe3e8", outline="")
+            files = [self.files[p] for k in self.keys for p in self.rows[k]["files"]]
+            if not files or w <= 1:
+                return
+            x, step = 0.0, w / len(files)
+            # done first, then the problems, then what is running - like the mockup
+            for state in ("done", "partial", "failed", "running"):
+                n = sum(f["state"] == state for f in files)
+                if n:
+                    c.create_rectangle(x, 0, x + n * step, h, fill=self.BAR[state], outline="")
+                    x += n * step
+
+        def failed(self):
+            """(borehole keys, workbook paths) to export again: the failed workbooks,
+            and the boreholes whose merged PDF failed."""
+            paths = [p for p, f in self.files.items() if f["state"] == "failed"]
+            keys = {self.files[p]["key"] for p in paths}
+            keys |= {k for k, r in self.rows.items() if r["merge"].get("state") == "failed"}
+            return [k for k in self.keys if k in keys], paths
+
+        def _update_buttons(self):
+            n = len(self.failed()[1]) + sum(r["merge"].get("state") == "failed"
+                                            for r in self.rows.values())
+            self.retry_btn.config(text="Re-export failed (%d)" % n if n else "Re-export failed")
+            self.retry_btn.state(["!disabled"] if n and not self.running else ["disabled"])
+            self.export_btn.state(["disabled"] if self.running else ["!disabled"])
+
+        def tick(self):
+            """Turn the spinner on the running workbook; called a few times a second."""
+            self._spin = (self._spin + 1) % len(self.SPIN)
+            sym = self.SPIN[self._spin]
+            if self.icon.cget("text") in self.SPIN:
+                self.icon.config(text=sym)
+            for row in self.rows.values():
+                for chip in row["chip_w"]:
+                    if chip.st == "running":
+                        chip.config(text=sym + chip.cget("text")[1:])
+
+        def finish(self, status, text):
+            """The run is over: `text` is the report (status 'ok') or the error."""
+            self.running = False
+            if status != "ok":
+                # stopped by an error mid-way: what was not done counts as failed,
+                # so Re-export failed picks it all up
+                for f in self.files.values():
+                    if f["state"] in ("running", "queued"):
+                        f.update(state="failed", error=self.STOPPED)
+            for row in self.rows.values():
+                if row["merge"].get("state") == "waiting":
+                    self._render_merge(row)
+            self._set_active(None)
+            for row in self.rows.values():
+                self._render_chips(row)
+                self._render_problems(row)
+            took = _duration(time.time() - self.t0)
+            n = self.tally()
+            if status != "ok":
+                self._log(text)
+                self._set_title("\u2715", self.RED, "", "Export stopped",
+                                "  \u2014  see the details below")
+                if not self._details_open:
+                    self.toggle_details()
+            elif not self.planned:              # nothing to export, e.g. none found
+                lines = text.strip().splitlines() or [""]
+                self._log(text)
+                self._set_title("\u26a0", self.AMBER, "",
+                                lines[-1] if lines[0].startswith("===") else lines[0], "")
+            else:
+                trouble = [self.rows[k]["name"] for k in self.keys if self._problems(self.rows[k])]
+                count = sum(len(self._problems(self.rows[k])) for k in self.keys)
+                if count:
+                    self._set_title("\u26a0", self.AMBER, "Finished  \u2014  ",
+                                    "%d thing%s to check" % (count, "" if count == 1 else "s"),
+                                    "  (%s)" % ", ".join(trouble[:3] + (["\u2026"] if len(trouble) > 3 else [])))
+                else:
+                    self._set_title("\u2713", "#2563c9", "Finished  \u2014  ",
+                                    "everything exported", "")
+            what = ("%d workbook%s exported again" % (self.run_total, "" if self.run_total == 1 else "s")
+                    if self.again else "%d workbook%s" % (self.run_total, "" if self.run_total == 1 else "s"))
+            self.eta.config(text="%s  \u00b7  %s" % (what, took) if self.files else took)
+            self._refresh()
+            return n
+
+    def _duration(seconds):
+        s = int(round(seconds))
+        if s < 60:
+            return "%d s" % max(s, 1)
+        return "%d min %d s" % (s // 60, s % 60) if s < 600 else "%d min" % round(s / 60)
+
     class App:
         def __init__(self, root):
             self.root = root
@@ -408,6 +972,10 @@ def _gui():
             nb = ttk.Notebook(root)
             nb.pack(fill="x", padx=12, pady=(10, 4))
             self.nb = nb
+            self.pdf_view = None           # the Export PDF tab's progress view
+            self._pdf_full = False         # Export PDF tab showing it, log pane hidden
+            self._pdf_events = queue.Queue()
+            self._pdf_last = None          # (base, out, merged, merge, kinds) of the last run
 
             # --- Database -----------------------------------------------------
             tab = ttk.Frame(nb, padding=(14, 12))
@@ -432,10 +1000,15 @@ def _gui():
 
             # --- Export PDF ---------------------------------------------------
             tab = ttk.Frame(nb, padding=(14, 12))
-            ttk.Label(tab, text="Converts workbooks to PDF, one per workbook, into the "
+            self.pdf_tab = tab
+            # The tab's description until the first export; from then on it shows
+            # that export (PdfProgressView, made on first use).
+            intro = self.pdf_intro = ttk.Frame(tab)
+            intro.pack(fill="both", expand=True)
+            ttk.Label(intro, text="Converts workbooks to PDF, one per workbook, into the "
                                 "output folder:",
                       foreground="#555").pack(anchor="w")
-            types_grid = ttk.Frame(tab)     # a grid, so the arrows line up in any font
+            types_grid = ttk.Frame(intro)     # a grid, so the arrows line up in any font
             types_grid.pack(anchor="w", pady=(4, 0))
             for r, (pattern, what) in enumerate((
                     ("BH-X - Boring Log.xlsx", "every sheet"),
@@ -445,13 +1018,13 @@ def _gui():
                           foreground="#555").grid(row=r, column=0, sticky="w")
                 ttk.Label(types_grid, text="\u2192  " + what,
                           foreground="#555").grid(row=r, column=1, sticky="w", padx=(12, 0))
-            ttk.Label(tab,
+            ttk.Label(intro,
                       text="Each borehole's PDFs (same folder + BH id) can then be merged into "
                            "'BH-X.pdf' in the merged folder - by default boring log, then "
                            "GSA1, GSA2, ..., then UCT by sample number.",
                       foreground="#555", wraplength=WRAP,
                       justify="left").pack(anchor="w", pady=(6, 0))
-            ttk.Label(tab,
+            ttk.Label(intro,
                       text="Export PDF… finds the workbooks first, then asks which "
                            "boreholes to export and what the merged PDFs contain, in "
                            "which order.",
@@ -462,7 +1035,7 @@ def _gui():
             self._pdf_kinds = list(bd.PDF_KINDS)
             self._pdf_order = list(bd.PDF_KINDS)    # default: boring log, GSA, UCT
             self._pdf_unselected = set()       # (folder, BH) keys left unticked
-            self.export_btn = ttk.Button(tab, text="Export PDF…", command=self.on_export)
+            self.export_btn = ttk.Button(intro, text="Export PDF…", command=self.on_export)
             self.export_btn.pack(anchor="w", pady=(10, 0))
             nb.add(tab, text="  Export PDF  ")
 
@@ -569,7 +1142,7 @@ def _gui():
             # the window. Tk's default of 24 lines asked for more height than
             # the 900x660 window has, which pushed the status bar off-screen.
             # ------------------------------------------------------------------
-            logframe = ttk.Frame(root, padding=(12, 4, 12, 6))
+            logframe = self.logframe = ttk.Frame(root, padding=(12, 4, 12, 6))
             logframe.pack(fill="both", expand=True)
             self.log = scrolledtext.ScrolledText(
                 logframe, wrap="none", state="disabled", font=("Consolas", 9),
@@ -581,6 +1154,7 @@ def _gui():
 
             self._apply_data = None      # structured result of the last apply run
             self._apply_range = None     # where that report sits in the log
+            nb.bind("<<NotebookTabChanged>>", self._fit_tab)
 
         def append(self, text):
             self.log.configure(state="normal")
@@ -645,6 +1219,9 @@ def _gui():
             groups = bd.pdf_borehole_groups(base)
             if not groups:
                 self.append(bd.NO_PDF_TARGETS % base + "\n")
+                if self._pdf_full:             # the log pane is hidden on this tab
+                    messagebox.showwarning("Export PDF", bd.NO_PDF_TARGETS % base,
+                                           parent=self.root)
                 return
             dlg = PdfExportDialog(self.root, base, groups, self._pdf_unselected,
                                   self._pdf_merge, self._pdf_kinds, self._pdf_order)
@@ -656,31 +1233,102 @@ def _gui():
             self._pdf_unselected = (self._pdf_unselected - found) | (found - set(keys))
             self._pdf_merge, self._pdf_kinds, self._pdf_order = merge, kinds, order
 
-            self.export_btn.config(state="disabled")
-            self.status.config(text="Exporting\u2026")
-            self.append("Exporting PDF\u2026\n")
-            threading.Thread(target=self._export_worker,
-                             args=(base, self.out_var.get(), keys, merge, kinds,
-                                   self._merged_dir()),
-                             daemon=True).start()
+            self._start_pdf(base, self.out_var.get(), self._merged_dir(), keys,
+                            merge, kinds)
 
-        def _export_worker(self, base, out_dir, keys, merge, kinds, merged_dir):
+        def on_retry_failed(self):
+            """Export again what failed in the last export - the failed workbooks,
+            and the merged PDFs that could not be written - with that export's
+            folders and choices. The other PDFs are merged as they are."""
+            if self._pdf_last is None or self.pdf_view is None:
+                return
+            keys, paths = self.pdf_view.failed()
+            if not keys:
+                return
+            base, out_dir, merged_dir, merge, kinds = self._pdf_last
+            self._start_pdf(base, out_dir, merged_dir, keys, merge, kinds, only=paths)
+
+        def _start_pdf(self, base, out_dir, merged_dir, keys, merge, kinds, only=None):
+            if self.pdf_view is None:
+                self.pdf_intro.pack_forget()
+                self.pdf_view = PdfProgressView(self.pdf_tab, self.on_export,
+                                                self.on_retry_failed, self.open_path)
+                self.pdf_view.pack(fill="both", expand=True)
+                self._fit_tab()
+            self._pdf_last = (base, out_dir, merged_dir, merge, kinds)
+            self.export_btn.config(state="disabled")
+            self.pdf_view.begin(again=only is not None)
+            self.status.config(text="Exporting…")
+            self.append("Exporting PDF…\n" if only is None else
+                        "Exporting the failed PDFs again…\n")
+            threading.Thread(target=self._export_worker,
+                             args=(base, out_dir, keys, merge, kinds, merged_dir, only),
+                             daemon=True).start()
+            self._poll_pdf()
+
+        def _export_worker(self, base, out_dir, keys, merge, kinds, merged_dir, only):
+            # Tk may only be used from the main thread: the progress goes through a
+            # queue that _poll_pdf empties, and the result is its last item.
+            q = self._pdf_events
             try:
                 text = bd.export_pdf(base, out_dir=out_dir, merge=merge,
                                      boreholes=keys, merge_kinds=kinds,
-                                     merged_dir=merged_dir)
-                result = ("ok", text)
+                                     merged_dir=merged_dir, only=only, progress=q.put)
+                q.put({"event": "end", "status": "ok", "text": text})
             except Exception:
-                result = ("err", traceback.format_exc())
-            self.root.after(0, self._export_done, result)
+                q.put({"event": "end", "status": "err", "text": traceback.format_exc()})
 
-        def _export_done(self, result):
-            status, text = result
+        def _poll_pdf(self):
+            view = self.pdf_view
+            try:
+                while True:
+                    ev = self._pdf_events.get_nowait()
+                    if ev["event"] == "end":
+                        self._export_done(ev["status"], ev["text"])
+                        return
+                    view.event(ev)
+                    if ev["event"] == "file":
+                        self.status.config(text="Exporting…  %s" % view.eta.cget("text"))
+            except queue.Empty:
+                pass
+            view.tick()
+            self.root.after(150, self._poll_pdf)
+
+        def _export_done(self, status, text):
+            view = self.pdf_view
+            view.finish(status, text)
             self.append(text)
-            self.status.config(text="Done" if status == "ok" else "Failed")
-            self.export_btn.config(state="normal")
             if status == "ok":
+                n = view.tally()
+                exported = n["done"] + n["partial"]
+                fails = n["failed"] + n["merge_failed"]
+                self.status.config(text="Done — %d exported%s" % (
+                    exported, ", %d failed" % fails if fails else ""))
                 self.open_btn.config(state="normal")
+            else:
+                self.status.config(text="Failed")
+            self.export_btn.config(state="normal")
+
+        def open_path(self, path):
+            try:
+                os.startfile(path)
+            except Exception as e:
+                self.status.config(text="Could not open %s: %s" % (os.path.basename(path), e))
+
+        def _fit_tab(self, _event=None):
+            """Once the Export PDF tab shows an export it takes the log pane's
+            place too (its 'Show details' holds the report); the other tabs keep
+            the shared log pane."""
+            full = self.pdf_view is not None and self.nb.select() == str(self.pdf_tab)
+            if full == self._pdf_full:
+                return
+            self._pdf_full = full
+            if full:
+                self.logframe.pack_forget()
+                self.nb.pack_configure(fill="both", expand=True)
+            else:
+                self.nb.pack_configure(fill="x", expand=False)
+                self.logframe.pack(fill="both", expand=True)
 
         def on_boring_log(self):
             self.bl_btn.config(state="disabled")

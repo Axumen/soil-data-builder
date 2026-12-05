@@ -770,7 +770,7 @@ def _export_workbook_pdf(src, pdf_path, only_sheet=None):
 
 
 def export_pdf(base_dir=None, out_dir=None, merge=True, boreholes=None,
-               merge_kinds=None, merged_dir=None):
+               merge_kinds=None, merged_dir=None, only=None, progress=None):
     """Export boring-log workbooks (all sheets), GSA workbooks (GRAPH sheet only)
     and UCT rock workbooks (graph sheet only) to PDF into the output folder.
 
@@ -786,12 +786,25 @@ def export_pdf(base_dir=None, out_dir=None, merge=True, boreholes=None,
     order). Within a type, GSA files go by number and UCT files by sample number.
     The individual PDFs are exported either way.
 
+    `only` re-exports some workbooks (paths), e.g. the ones that failed last time:
+    the chosen boreholes' other workbooks are not exported again, their PDFs from
+    the last export are merged as they are. An empty list only re-merges.
+
+    Each borehole is merged as soon as its own workbooks are done. `progress`, if
+    given, is called with a dict per step, so a window can show the export live:
+      {"event": "plan", "boreholes": [...], "total": n, "merge": bool, "again": bool}
+      {"event": "file", "path": p, "state": "running"|"done"|"partial"|"failed",
+       "skipped": [(sheet, reason)] (partial), "error": text (failed)}
+      {"event": "merge", "key": (folder, bh), "state": "done"|"failed"|"none",
+       "path", "pages", "without": [labels] (done), "error" (failed), "reason" (none)}
+      {"event": "log", "line": text}   - each line of the report, as written
+
     Returns a text report of the exports.
     """
     base_dir = _norm(base_dir or get_base_dir())
     out_dir = _norm(out_dir or default_out_dir())
     merged_dir = _norm(merged_dir or default_merged_dir())
-    targets = discover_pdf_targets(base_dir)
+    targets = all_targets = discover_pdf_targets(base_dir)
     if not targets:
         return NO_PDF_TARGETS % base_dir
 
@@ -852,96 +865,158 @@ def export_pdf(base_dir=None, out_dir=None, merge=True, boreholes=None,
                                   + " into BH-X.pdf" if merge and kinds else "off"))
     if merge and kinds:
         L.append("  merged to: %s" % merged_dir)
+    redo = None if only is None else {_norm(p) for p in only}
+    if redo is not None:
+        again = [os.path.basename(t["path"]) for t in targets if t["path"] in redo]
+        L.append("  re-export: %s  (the other PDFs as last exported)"
+                 % (", ".join(again) if again else "none - merge only"))
     if not targets:
         L.append("Nothing to export: none of the chosen boreholes were found.")
         return "\n".join(L)
 
+    def emit(event, **info):
+        if progress is not None:
+            info["event"] = event
+            progress(info)
+
+    def say(line):
+        L.append(line)
+        emit("log", line=line)
+
+    for line in L:
+        emit("log", line=line)
     os.makedirs(out_dir, exist_ok=True)
+    merging = bool(merge and kinds)
 
-    # The same workbook name in two folders would export to the same PDF, the
-    # second overwriting the first (and the first borehole's merged PDF would then
-    # pick up the other folder's pages). A name already taken by another folder
-    # gets that folder's name added. Case-insensitive, as Windows file names are.
-    stem_folder = {}
-
-    def pdf_path_for(t):
+    # File names are worked out over EVERY workbook found, not only the chosen
+    # ones, so a borehole's PDFs get the same names whichever boreholes are
+    # exported (and a re-export finds the PDFs of the last one). The same workbook
+    # name in two folders would export to the same PDF, the second overwriting the
+    # first (and the first borehole's merged PDF would then pick up the other
+    # folder's pages): a name already taken by another folder gets that folder's
+    # name added. Case-insensitive, as Windows file names are. The merged PDFs
+    # alike: the first folder's BH-01 is 'BH-01.pdf', another's 'BH-01 (folder).pdf'.
+    pdf_paths, stem_folder = {}, {}
+    for t in all_targets:
         stem = os.path.splitext(os.path.basename(t["path"]))[0]
         folder = os.path.dirname(t["path"])
         if stem_folder.setdefault(stem.lower(), folder) != folder:
             stem = "%s (%s)" % (stem, os.path.basename(folder) or "root")
-        return os.path.join(out_dir, stem + ".pdf")
+        pdf_paths[t["path"]] = os.path.join(out_dir, stem + ".pdf")
+    merged_paths, merged_folder = {}, {}
+    for f, b in sorted(all_keys, key=lambda k: (bh_sort_key(k[1]), k[0])):
+        stem = b
+        if merged_folder.setdefault(b, f) != f:
+            stem = "%s (%s)" % (b, os.path.basename(f) or "root")
+        merged_paths[(f, b)] = os.path.join(merged_dir, stem + ".pdf")
+
+    groups = {}                        # (folder, bh) -> its targets, in merge order
+    for t in targets:
+        groups.setdefault(key_of(t), []).append(t)
+    order = sorted(groups, key=lambda k: (bh_sort_key(k[1]), k[0]))
+    emit("plan", merge=merging, again=redo is not None,
+         total=sum(redo is None or t["path"] in redo for t in targets),
+         boreholes=[dict(key=k, name=bh_name(k),
+                         merged=os.path.basename(merged_paths[k]),
+                         to_merge=sum(t["kind"] in kinds for t in groups[k]) if merging else 0,
+                         files=[dict(path=t["path"], name=os.path.basename(t["path"]),
+                                     label=pdf_file_label(t), kind=t["kind"],
+                                     pdf=pdf_paths[t["path"]],
+                                     export=redo is None or t["path"] in redo)
+                                for t in groups[k]])
+                    for k in order])
 
     ok = failed = partial = 0
-    produced = []                      # [(target, pdf_path)] for the merge step
-    for t in targets:
-        pdf_path = pdf_path_for(t)
-        scope = "%s sheet only" % t["sheet"] if t["sheet"] else "all sheets"
-        try:
-            skipped = _export_workbook_pdf(t["path"], pdf_path, only_sheet=t["sheet"])
-            ok += 1
-            produced.append((t, pdf_path))
-            L.append("  exported %s  (%s) -> %s" %
-                     (os.path.basename(t["path"]), scope, os.path.basename(pdf_path)))
-            if skipped:
-                partial += 1
-                for name, reason in skipped:
-                    L.append("    ! sheet '%s' left out: %s" % (name, reason))
-        except Exception as e:
-            failed += 1
-            L.append("  FAILED %s: %s" % (os.path.basename(t["path"]), _com_error_text(e)))
-    L.append("Exported %d, failed %d." % (ok, failed))
-    if partial:
-        L.append("  %d workbook(s) exported with sheets left out (!): Excel could not "
-                 "export those sheets, typically a blank leftover template page or a "
-                 "broken print area - check them in the workbook. The other sheets "
-                 "were exported one by one, so any header/footer page numbers count "
-                 "each sheet separately." % partial)
-
-    # ---- merge the PDFs of each borehole (same folder + same BH id) ----
-    if merge and not kinds:
-        L.append("")
-        L.append("Merge skipped: no file type chosen for the merged PDFs.")
-    elif merge:
-        groups = {}                    # (folder, bh) -> [(target, pdf_path), ...]
-        for t, pdf_path in produced:
-            groups.setdefault(key_of(t), []).append((t, pdf_path))
-
+    M = []                             # the merge section, reported after the exports
+    merged_n = merge_failed = 0
+    if merging:
         os.makedirs(merged_dir, exist_ok=True)
-        L.append("")
-        L.append("=== Merge per borehole (%s) ===" %
-                 " + ".join(PDF_KIND_NAMES[k] for k in kinds))
-        used = {}                      # output stem -> folder, to avoid collisions
-        merged_n = merge_failed = 0
-        for (folder, bh), items in sorted(groups.items(),
-                                          key=lambda kv: (bh_sort_key(kv[0][1]), kv[0][0])):
-            items = [x for x in items if x[0]["kind"] in kinds]
-            items.sort(key=lambda x: (kinds.index(x[0]["kind"]), x[0]["num"], x[0]["path"]))
-            if len(items) < 2:
-                L.append("  %s: %s - nothing to merge" % (
-                    bh, "1 PDF" if items else "no PDF of the chosen types"))
+    try:
+        for k in order:
+            produced, lost = [], []    # this borehole's PDFs / workbooks without one
+            for t in groups[k]:
+                pdf_path = pdf_paths[t["path"]]
+                if redo is not None and t["path"] not in redo:
+                    # not exported this time: its PDF from the last export is used
+                    if os.path.exists(pdf_path):
+                        produced.append((t, pdf_path))
+                    else:
+                        lost.append(t)
+                    continue
+                name = os.path.basename(t["path"])
+                scope = "%s sheet only" % t["sheet"] if t["sheet"] else "all sheets"
+                emit("file", path=t["path"], state="running")
+                try:
+                    skipped = _export_workbook_pdf(t["path"], pdf_path, only_sheet=t["sheet"])
+                except Exception as e:
+                    failed += 1
+                    lost.append(t)
+                    msg = _com_error_text(e)
+                    say("  FAILED %s: %s" % (name, msg))
+                    emit("file", path=t["path"], state="failed", error=msg)
+                    continue
+                ok += 1
+                produced.append((t, pdf_path))
+                say("  exported %s  (%s) -> %s" % (name, scope, os.path.basename(pdf_path)))
+                for sheet, reason in skipped:
+                    say("    ! sheet '%s' left out: %s" % (sheet, reason))
+                partial += bool(skipped)
+                emit("file", path=t["path"], state="partial" if skipped else "done",
+                     skipped=skipped)
+
+            if not merging:
                 continue
-            stem = bh
-            if stem in used and used[stem] != folder:
-                # same BH id in another folder - disambiguate with the folder name
-                stem = "%s (%s)" % (bh, os.path.basename(folder) or "root")
-            used[stem] = folder
-            merged_path = os.path.join(merged_dir, stem + ".pdf")
+            # ---- merge this borehole's PDFs right away ----
+            bh = k[1]
+            items = sorted((x for x in produced if x[0]["kind"] in kinds),
+                           key=lambda x: (kinds.index(x[0]["kind"]), x[0]["num"], x[0]["path"]))
+            without = [t for t in lost if t["kind"] in kinds]
+            if len(items) < 2:
+                why = ("1 PDF" if items else "no PDF of the chosen types" if produced
+                       else "no PDF exported")
+                M.append("  %s: %s - nothing to merge" % (bh, why))
+                emit("merge", key=k, state="none", reason=why)
+                continue
+            merged_path = merged_paths[k]
             try:
                 if _file_locked(merged_path):
                     raise RuntimeError("%s is open in another program (a PDF viewer?) "
                                        "- close it and export again"
                                        % os.path.basename(merged_path))
                 pages = _merge_pdfs([p for _, p in items], merged_path)
-                merged_n += 1
-                L.append("  merged %d PDF(s) -> %s  (%d pages: %s)" % (
-                    len(items), os.path.basename(merged_path), pages,
-                    ", ".join(os.path.basename(p) for _, p in items)))
             except Exception as e:
                 merge_failed += 1
-                L.append("  MERGE FAILED %s: %s" % (bh, e))
-        L.append("Merged %d borehole PDF(s), failed %d." % (merged_n, merge_failed))
+                M.append("  MERGE FAILED %s: %s" % (bh, e))
+                emit("merge", key=k, state="failed", error=str(e))
+                continue
+            merged_n += 1
+            M.append("  merged %d PDF(s) -> %s  (%d pages: %s)" % (
+                len(items), os.path.basename(merged_path), pages,
+                ", ".join(os.path.basename(p) for _, p in items)))
+            if without:
+                M.append("    ! without %s: not exported"
+                         % ", ".join(os.path.basename(t["path"]) for t in without))
+            emit("merge", key=k, state="done", path=merged_path, pages=pages,
+                 without=[pdf_file_label(t) for t in without])
+    finally:
+        _excel_quit()
 
-    _excel_quit()
+    say("Exported %d, failed %d." % (ok, failed))
+    if partial:
+        say("  %d workbook(s) exported with sheets left out (!): Excel could not "
+            "export those sheets, typically a blank leftover template page or a "
+            "broken print area - check them in the workbook. The other sheets "
+            "were exported one by one, so any header/footer page numbers count "
+            "each sheet separately." % partial)
+    if merge and not kinds:
+        say("")
+        say("Merge skipped: no file type chosen for the merged PDFs.")
+    elif merge:
+        say("")
+        say("=== Merge per borehole (%s) ===" % " + ".join(PDF_KIND_NAMES[k] for k in kinds))
+        for line in M:
+            say(line)
+        say("Merged %d borehole PDF(s), failed %d." % (merged_n, merge_failed))
     return "\n".join(L)
 
 
