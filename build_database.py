@@ -106,6 +106,15 @@ BORING_LOG_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
+# UCT (rock) workbook -> export ONLY its 'graph' sheet.  e.g. 'BH-01 - UCT ROCK cs-9.xlsx'
+# The sample code is optional, and words after it are allowed: the template itself
+# is named 'BH-xx - UCT ROCK cs-xx Latest.xlsx'.
+UCT_ROCK_PATTERN = re.compile(
+    r"^(?P<prefix>[A-Za-z]+)-(?P<bnum>\d+)\s*-\s*UCT\s*ROCK"
+    r"(?:\s+(?P<stype>ss|cs|uds)\s*-?\s*(?P<snum>\d+))?\b[^\\/]*\.xlsx$",
+    re.IGNORECASE,
+)
+
 # Text tokens allowed in the ll/pl/pi columns instead of a number. A long phrase can
 # be split across the ll/pl/pi cells, so its individual words are matched too.
 _LLPL_PHRASES = (
@@ -523,10 +532,12 @@ def discover(base_dir=None):
 # ----------------------------------------------------------------------------
 def discover_pdf_targets(base_dir=None):
     """Workbooks to export:
-      * 'BH-X - Boring Log.xlsx'  -> export ALL sheets
-      * 'BH-X - GSA<k>.xlsx'      -> export ONLY the 'GRAPH' sheet
+      * 'BH-X - Boring Log.xlsx'         -> export ALL sheets
+      * 'BH-X - GSA<k>.xlsx'             -> export ONLY the 'GRAPH' sheet
+      * 'BH-X - UCT ROCK cs-<n>.xlsx'    -> export ONLY the 'graph' sheet
 
-    Each target carries its borehole id so the per-borehole PDFs can be merged.
+    Each target carries its borehole id so the per-borehole PDFs can be merged,
+    and `sheet`: the one sheet to export (None = all sheets).
     """
     base_dir = _norm(base_dir or get_base_dir())
     patterns = (
@@ -540,29 +551,45 @@ def discover_pdf_targets(base_dir=None):
         mb = BORING_LOG_PATTERN.match(name)
         if mb:
             bh = "%s-%02d" % (mb.group("prefix").upper(), int(mb.group("bnum")))
-            targets.append(dict(path=path, kind="boring", bh=bh, num=0,
+            targets.append(dict(path=path, kind="boring", bh=bh, num=0, sheet=None,
                                 label=bh + " - Boring Log"))
+            continue
+        mu = UCT_ROCK_PATTERN.match(name)
+        if mu:
+            bh = "%s-%02d" % (mu.group("prefix").upper(), int(mu.group("bnum")))
+            sample = ("%s-%d" % (mu.group("stype").lower(), int(mu.group("snum")))
+                      if mu.group("snum") else "")
+            targets.append(dict(path=path, kind="uct", bh=bh, sheet="graph",
+                                num=int(mu.group("snum") or 0), sample=sample,
+                                label=os.path.splitext(name)[0]))
             continue
         mg = FILE_PATTERN.match(name)
         if mg and mg.group("test").upper() == "GSA":
             bh = "%s-%02d" % (mg.group("prefix").upper(), int(mg.group("bnum")))
-            targets.append(dict(path=path, kind="gsa", bh=bh,
+            targets.append(dict(path=path, kind="gsa", bh=bh, sheet="GRAPH",
                                 num=int(mg.group("tnum")),
                                 label=os.path.splitext(name)[0]))
-    # boring log first, then GSA1, GSA2, ...   (the merge order)
-    targets.sort(key=lambda t: (t["bh"], t["kind"] != "boring", t["num"], t["path"]))
+    # boring log first, then GSA1, GSA2, ..., then UCT by sample number (merge order)
+    targets.sort(key=_pdf_merge_order)
     return targets
 
 
+def _pdf_merge_order(t):
+    return (t["bh"], PDF_KINDS.index(t["kind"]), t["num"], t["path"])
+
+
 # File types the PDF export handles, in merge order, and their display names.
-PDF_KINDS = ("boring", "gsa")
-PDF_KIND_NAMES = {"boring": "boring log", "gsa": "GSA"}
+PDF_KINDS = ("boring", "gsa", "uct")
+PDF_KIND_NAMES = {"boring": "boring log", "gsa": "GSA", "uct": "UCT rock"}
 _PDF_KIND_ALIASES = {"boring": "boring", "boringlog": "boring", "boring-log": "boring",
                      "boring_log": "boring", "log": "boring", "bl": "boring",
-                     "gsa": "gsa"}
+                     "gsa": "gsa",
+                     "uct": "uct", "uctrock": "uct", "uct-rock": "uct", "uct_rock": "uct",
+                     "rock": "uct", "ucs": "uct"}
 
-NO_PDF_TARGETS = ("No workbooks to export: no 'BH-X - Boring Log.xlsx' or "
-                  "'BH-X - GSA<number>.xlsx' files found in:\n%s")
+NO_PDF_TARGETS = ("No workbooks to export: no 'BH-X - Boring Log.xlsx', "
+                  "'BH-X - GSA<number>.xlsx' or 'BH-X - UCT ROCK cs-<number>.xlsx' "
+                  "files found in:\n%s")
 
 
 def bh_id(text):
@@ -572,8 +599,12 @@ def bh_id(text):
 
 
 def pdf_file_label(target):
-    """Short name of an export target: 'Boring Log', 'GSA1', 'GSA2', ..."""
-    return "Boring Log" if target["kind"] == "boring" else "GSA%d" % target["num"]
+    """Short name of an export target: 'Boring Log', 'GSA1', 'UCT cs-9', ..."""
+    if target["kind"] == "boring":
+        return "Boring Log"
+    if target["kind"] == "uct":
+        return ("UCT " + target["sample"]) if target["sample"] else "UCT"
+    return "GSA%d" % target["num"]
 
 
 def pdf_borehole_groups(base_dir=None):
@@ -699,8 +730,8 @@ def _export_workbook_pdf(src, pdf_path, only_sheet=None):
 
 def export_pdf(base_dir=None, out_dir=None, merge=True, boreholes=None,
                merge_kinds=None):
-    """Export boring-log workbooks (all sheets) and GSA workbooks (GRAPH sheet
-    only) to PDF into the output folder.
+    """Export boring-log workbooks (all sheets), GSA workbooks (GRAPH sheet only)
+    and UCT rock workbooks (graph sheet only) to PDF into the output folder.
 
     Each workbook gets its own PDF, then - when `merge` is on - the PDFs belonging
     to the same borehole (same folder + BH id) are combined, boring log first, into
@@ -708,8 +739,8 @@ def export_pdf(base_dir=None, out_dir=None, merge=True, boreholes=None,
 
     `boreholes` limits the export to some boreholes: BH ids ('BH-07', 'bh-7') and/or
     (folder, BH id) keys from pdf_borehole_groups(). None exports every borehole.
-    `merge_kinds` chooses what the merged PDFs contain: 'boring' and/or 'gsa'
-    (None = both). The individual PDFs are exported either way.
+    `merge_kinds` chooses what the merged PDFs contain: any of 'boring', 'gsa' and
+    'uct' (None = all). The individual PDFs are exported either way.
 
     Returns a text report of the exports.
     """
@@ -797,11 +828,9 @@ def export_pdf(base_dir=None, out_dir=None, merge=True, boreholes=None,
     produced = []                      # [(target, pdf_path)] for the merge step
     for t in targets:
         pdf_path = pdf_path_for(t)
-        scope = "all sheets" if t["kind"] == "boring" else "GRAPH sheet only"
+        scope = "%s sheet only" % t["sheet"] if t["sheet"] else "all sheets"
         try:
-            skipped = _export_workbook_pdf(
-                t["path"], pdf_path,
-                only_sheet=None if t["kind"] == "boring" else "GRAPH")
+            skipped = _export_workbook_pdf(t["path"], pdf_path, only_sheet=t["sheet"])
             ok += 1
             produced.append((t, pdf_path))
             L.append("  exported %s  (%s) -> %s" %
@@ -837,7 +866,7 @@ def export_pdf(base_dir=None, out_dir=None, merge=True, boreholes=None,
         merged_n = merge_failed = 0
         for (folder, bh), items in sorted(groups.items()):
             items = [x for x in items if x[0]["kind"] in kinds]
-            items.sort(key=lambda x: (x[0]["kind"] != "boring", x[0]["num"]))
+            items.sort(key=lambda x: _pdf_merge_order(x[0]))
             if len(items) < 2:
                 L.append("  %s: %s - nothing to merge" % (
                     bh, "1 PDF" if items else "no PDF of the chosen types"))

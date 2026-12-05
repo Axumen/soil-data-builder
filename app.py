@@ -6,12 +6,13 @@ Run normally       -> a window with a shared Search/Output folder header, one ta
                        and a shared log pane + status bar.
 Run with --cli     -> builds headlessly and writes a report file (for automation).
                        optional: --include NMC,LLPL,GSA  and  --out <folder>
-Run --cli --export-pdf -> exports boring-log (all sheets) and GSA (GRAPH sheet
-                       only) workbooks to PDF instead of building, then merges each
-                       borehole's PDFs into 'BH-X.pdf' (boring log first). Pass
-                       --no-merge-pdf to keep only the individual PDFs,
-                       --boreholes BH-01,BH-07 to export only those boreholes, and
-                       --merge-include boring,gsa to choose what the merged PDFs hold.
+Run --cli --export-pdf -> exports boring-log (all sheets), GSA (GRAPH sheet only)
+                       and UCT rock (graph sheet only) workbooks to PDF instead of
+                       building, then merges each borehole's PDFs into 'BH-X.pdf'
+                       (boring log, GSA, UCT). Pass --no-merge-pdf to keep only the
+                       individual PDFs, --boreholes BH-01,BH-07 to export only those
+                       boreholes, and --merge-include boring,gsa,uct to choose what
+                       the merged PDFs hold.
                        (In the GUI, Export PDF... asks for the same choices.)
 Run --cli --apply-csv  -> pushes the edited CSV back into the GSA workbooks
                        (optional: --dry-run, --csv <path>, --out <folder>).
@@ -229,7 +230,8 @@ def _gui():
                 self.kind_btns.append(b)
             ttk.Label(body, foreground="#555", wraplength=560, justify="left",
                       text="Each selected borehole still gets its own PDF per workbook; "
-                           "the merged file holds the ticked types, boring log first."
+                           "the merged file holds the ticked types in this order: "
+                           "boring log, GSA1, GSA2, ..., UCT by sample number."
                       ).pack(anchor="w", pady=(6, 0))
 
             # --- buttons ------------------------------------------------------
@@ -356,13 +358,20 @@ def _gui():
             tab = ttk.Frame(nb, padding=(14, 12))
             ttk.Label(tab, text="Converts workbooks to PDF into the output folder:",
                       foreground="#555").pack(anchor="w")
-            ttk.Label(tab, text="\u2022  BH-X - Boring Log.xlsx   \u2192  every sheet",
-                      foreground="#555").pack(anchor="w", pady=(4, 0))
-            ttk.Label(tab, text="\u2022  BH-X - GSA<k>.xlsx          \u2192  the GRAPH sheet only",
-                      foreground="#555").pack(anchor="w")
+            types_grid = ttk.Frame(tab)     # a grid, so the arrows line up in any font
+            types_grid.pack(anchor="w", pady=(4, 0))
+            for r, (pattern, what) in enumerate((
+                    ("BH-X - Boring Log.xlsx", "every sheet"),
+                    ("BH-X - GSA<k>.xlsx", "the GRAPH sheet only"),
+                    ("BH-X - UCT ROCK cs-<n>.xlsx", "the graph sheet only"))):
+                ttk.Label(types_grid, text="\u2022  " + pattern,
+                          foreground="#555").grid(row=r, column=0, sticky="w")
+                ttk.Label(types_grid, text="\u2192  " + what,
+                          foreground="#555").grid(row=r, column=1, sticky="w", padx=(12, 0))
             ttk.Label(tab,
                       text="Each borehole's PDFs (same folder + BH id) can then be merged into "
-                           "'BH-X.pdf' - boring log first, then GSA1, GSA2, ...",
+                           "'BH-X.pdf' - boring log first, then GSA1, GSA2, ..., then UCT "
+                           "by sample number.",
                       foreground="#555", wraplength=WRAP,
                       justify="left").pack(anchor="w", pady=(6, 0))
             ttk.Label(tab,

@@ -67,7 +67,7 @@ SoilDBBuilder.exe --cli --include NMC,GSA        # build only NMC + GSA
 SoilDBBuilder.exe --cli --out "D:\results"       # custom output folder
 SoilDBBuilder.exe --cli --export-pdf             # export PDFs only (no build)
 SoilDBBuilder.exe --cli --export-pdf --boreholes BH-01,BH-07   # only these boreholes
-SoilDBBuilder.exe --cli --export-pdf --merge-include gsa       # merged PDFs hold GSA only
+SoilDBBuilder.exe --cli --export-pdf --merge-include gsa,uct   # merged PDFs hold GSA + UCT only
 SoilDBBuilder.exe --cli --export-pdf --no-merge-pdf            # individual PDFs only
 SoilDBBuilder.exe --cli --apply-csv              # push edited CSV back into GSA workbooks
 SoilDBBuilder.exe --cli --apply-csv --dry-run    # preview only (writes nothing)
@@ -85,8 +85,19 @@ output folder**, using the locally installed Microsoft Excel:
   (e.g. `BH-01 - Boring Log.pdf`)
 - `BH-X - GSA<n>.xlsx` → **only the `GRAPH` sheet** is exported
   (e.g. `BH-01 - GSA1.pdf`)
+- `BH-X - UCT ROCK cs-<n>.xlsx` → **only the `graph` sheet** is exported
+  (e.g. `BH-01 - UCT ROCK cs-9.pdf`); the `data` sheet is left out
 
 Other workbooks (NMC, LLPL, …) are ignored by the export.
+
+UCT rock file names are matched loosely: upper or lower case, the sample code
+(`cs-9`, `CS-9`, `cs9`) is optional, and words after it are allowed
+(`BH-01 - UCT ROCK cs-9 Latest.xlsx`). Two things follow from that: the blank
+template (`BH-xx - …`) is skipped because `xx` is not a borehole number, but a
+Windows copy such as `BH-01 - UCT ROCK cs-9 - Copy.xlsx` **is** picked up, and
+would be exported and merged as a second cs-9. Keep copies out of the search
+folder. A UCT workbook without a `graph` sheet fails with `sheet 'graph' not
+found`. UCT files are only exported to PDF; the database builds do not read them.
 
 ### Choosing what to export
 
@@ -96,14 +107,14 @@ borehole it found, with the files each one has:
 ```
   Found 12 borehole(s) in: D:\Project\Lab
   Boreholes to export
-    [x] BH-01   Boring Log · GSA1 · GSA2
+    [x] BH-01   Boring Log · GSA1 · GSA2 · UCT cs-9 · UCT cs-10
     [x] BH-02   Boring Log · GSA1 · GSA2 · GSA3
     [ ] BH-03   Boring Log
     ...
   [Select all] [Select none]                        11 of 12 selected
 
   [x] Merge each borehole's PDFs into BH-X.pdf
-      Include in the merged PDF:  [x] Boring log  [x] GSA
+      Include in the merged PDF:  [x] Boring log  [x] GSA  [x] UCT rock
                                                   [Export]  [Cancel]
 ```
 
@@ -120,7 +131,7 @@ borehole it found, with the files each one has:
 
 On the command line the same choices are `--boreholes` (comma-separated BH ids,
 `BH-7` and `BH-07` both work; unknown ids are listed as `not found`) and
-`--merge-include` (`boring`, `gsa`, or both; default both). The report header
+`--merge-include` (any of `boring`, `gsa`, `uct`; default all three). The report header
 shows what was chosen:
 
 ```
@@ -157,19 +168,21 @@ A `FAILED` line shows Excel's own message. Two causes get special handling:
 
 After exporting, the PDFs belonging to the **same borehole** (same folder **and**
 same BH id) are combined into one file, `BH-X.pdf`, **boring log first, then
-GSA1, GSA2, …** in numeric order — or only the types ticked under **Include in
-the merged PDF**:
+GSA1, GSA2, … in numeric order, then the UCT rock tests by sample number**
+(cs-9 before cs-10) — or only the types ticked under **Include in the merged
+PDF**:
 
 ```
-exported  BH-1 - BORING LOG.xlsx   (all sheets)        -> BH-1 - BORING LOG.pdf   (3 pages)
-exported  BH-01 - GSA1.xlsx        (GRAPH sheet only)  -> BH-01 - GSA1.pdf        (1 page)
-merged 2 PDF(s) -> BH-01.pdf  (4 pages: BH-1 - BORING LOG.pdf, BH-01 - GSA1.pdf)
+exported  BH-1 - BORING LOG.xlsx       (all sheets)        -> BH-1 - BORING LOG.pdf       (3 pages)
+exported  BH-01 - GSA1.xlsx            (GRAPH sheet only)  -> BH-01 - GSA1.pdf            (1 page)
+exported  BH-01 - UCT ROCK cs-9.xlsx   (graph sheet only)  -> BH-01 - UCT ROCK cs-9.pdf   (1 page)
+merged 3 PDF(s) -> BH-01.pdf  (5 pages: BH-1 - BORING LOG.pdf, BH-01 - GSA1.pdf, BH-01 - UCT ROCK cs-9.pdf)
 BH-02: 1 PDF - nothing to merge
 BH-03: no PDF of the chosen types - nothing to merge
 ```
 
 - The **individual PDFs are kept** alongside the merged one, so you still have the
-  GSA `GRAPH` sheet on its own.
+  GSA `GRAPH` sheet and each UCT `graph` sheet on its own.
 - A borehole with only **one** PDF of the chosen types has nothing to merge, so
   no `BH-X.pdf` is written for it (e.g. with only **GSA** ticked, a borehole with a
   single GSA).
