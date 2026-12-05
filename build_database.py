@@ -732,7 +732,34 @@ def _file_locked(path):
         return False
 
 
-def _export_sheets_separately(wb, pdf_path):
+def _export_sheet(sh, path, notes=None):
+    """Export one sheet to PDF. When Excel refuses ('Document not saved') and the
+    sheet repeats columns on every page (Page Layout > Print Titles > Columns to
+    repeat at left), try once more without them: a sheet whose repeated columns
+    are as wide as the page leaves no room for anything else on it, and Excel then
+    cannot print it at all. The workbook is open read-only and never saved, so the
+    file itself is not changed. What was done goes into `notes`."""
+    try:
+        sh.ExportAsFixedFormat(0, path)               # 0 = xlTypePDF
+        return
+    except Exception as first:
+        try:
+            cols = sh.PageSetup.PrintTitleColumns
+        except Exception:
+            cols = None
+        if not cols:
+            raise
+        try:
+            sh.PageSetup.PrintTitleColumns = ""
+            sh.ExportAsFixedFormat(0, path)
+        except Exception:
+            raise first
+        if notes is not None:
+            notes.append("sheet '%s' printed without its repeated columns (%s): Excel "
+                         "could not print it with them" % (sh.Name, cols))
+
+
+def _export_sheets_separately(wb, pdf_path, notes=None):
     """Fallback when exporting a workbook's sheets together fails: export each
     visible sheet on its own, then join the ones that worked into `pdf_path`.
 
@@ -751,7 +778,7 @@ def _export_sheets_separately(wb, pdf_path):
                 continue
             part = os.path.join(tmp, "%03d.pdf" % i)
             try:
-                sh.ExportAsFixedFormat(0, part)
+                _export_sheet(sh, part, notes)
                 parts.append(part)
             except Exception as e:
                 skipped.append((sh.Name, _com_error_text(e)))
@@ -764,11 +791,12 @@ def _export_sheets_separately(wb, pdf_path):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def _export_workbook_pdf(src, pdf_path, only_sheet=None):
+def _export_workbook_pdf(src, pdf_path, only_sheet=None, notes=None):
     """Export one workbook to PDF using the locally installed Excel (COM).
 
     Returns [(sheet name, reason)] for any sheet that had to be left out of the
-    PDF; an empty list means the export is complete.
+    PDF; an empty list means the export is complete. Anything worth knowing about
+    how it was printed is added to `notes`.
     """
     if _file_locked(pdf_path):
         raise RuntimeError("%s is open in another program (a PDF viewer?) - close "
@@ -785,13 +813,13 @@ def _export_workbook_pdf(src, pdf_path, only_sheet=None):
                     break
             if ws is None:
                 raise ValueError("sheet %r not found" % only_sheet)
-            ws.ExportAsFixedFormat(0, pdf_path)      # 0 = xlTypePDF
+            _export_sheet(ws, pdf_path, notes)
             return []
         try:
             wb.ExportAsFixedFormat(0, pdf_path)      # whole workbook, all sheets
             return []
         except Exception:
-            return _export_sheets_separately(wb, pdf_path)
+            return _export_sheets_separately(wb, pdf_path, notes)
     finally:
         if wb is not None:
             try:
@@ -977,8 +1005,10 @@ def export_pdf(base_dir=None, out_dir=None, merge=True, boreholes=None,
                 name = os.path.basename(t["path"])
                 scope = "%s sheet only" % t["sheet"] if t["sheet"] else "all sheets"
                 emit("file", path=t["path"], state="running")
+                notes = []
                 try:
-                    skipped = _export_workbook_pdf(t["path"], pdf_path, only_sheet=t["sheet"])
+                    skipped = _export_workbook_pdf(t["path"], pdf_path, only_sheet=t["sheet"],
+                                                   notes=notes)
                 except Exception as e:
                     failed += 1
                     lost.append(t)
@@ -989,6 +1019,8 @@ def export_pdf(base_dir=None, out_dir=None, merge=True, boreholes=None,
                 ok += 1
                 produced.append((t, pdf_path))
                 say("  exported %s  (%s) -> %s" % (name, scope, os.path.basename(pdf_path)))
+                for note in notes:
+                    say("    note: %s" % note)
                 for sheet, reason in skipped:
                     say("    ! sheet '%s' left out: %s" % (sheet, reason))
                 partial += bool(skipped)

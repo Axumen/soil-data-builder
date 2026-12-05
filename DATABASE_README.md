@@ -256,7 +256,7 @@ default `boring,gsa,uct`). The report header shows what was chosen:
 
 ### When an export fails
 
-A `FAILED` line shows Excel's own message. Two causes get special handling:
+A `FAILED` line shows Excel's own message. Three causes get special handling:
 
 - **The PDF is open in another program.** Excel cannot overwrite a PDF that a
   viewer holds open, and only says `Document not saved`. The tool checks first and
@@ -275,6 +275,19 @@ A `FAILED` line shows Excel's own message. Two causes get special handling:
 
   Fix or delete that sheet and export again for the complete log. In this
   fallback, header/footer page numbers count each sheet separately.
+- **A sheet that repeats columns on every page.** When a sheet has *Columns to
+  repeat at left* (Page Layout > Print Titles) as wide as the page, nothing else
+  fits beside them and Excel refuses to print it (`Document not saved`). The tool
+  then exports that sheet once more without the repeated columns and notes it;
+  the rows to repeat at top (the log header) stay:
+
+  ```
+  exported BH-01 - BORING LOG.xlsx  (all sheets) -> BH-01 - BORING LOG.pdf
+    note: sheet 'BH-1' printed without its repeated columns ($A:$AK): Excel could not print it with them
+  ```
+
+  The workbook is only read, never changed. To get rid of the note, clear
+  *Columns to repeat at left* in the workbook.
 
 When a workbook fails, its borehole is still merged from the PDFs that did export,
 and the report says what is missing:
