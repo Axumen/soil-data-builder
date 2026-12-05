@@ -9,7 +9,7 @@ Run with --cli     -> builds headlessly and writes a report file (for automation
                        --merged-out <folder> and --db (also write the SQLite .db
                        files; off by default, the CSVs are always written)
 Run --cli --export-pdf -> exports boring-log (all sheets), GSA (GRAPH sheet only)
-                       and UCT rock (graph sheet only) workbooks to PDF in the output
+                       and UCT (graph sheet only) workbooks to PDF in the output
                        folder instead of building, then merges each borehole's PDFs
                        into 'BH-X.pdf' in the merged folder. Pass --no-merge-pdf to
                        keep only the individual PDFs, --boreholes BH-01,BH-07 to
@@ -1013,7 +1013,8 @@ def _gui():
             for r, (pattern, what) in enumerate((
                     ("BH-X - Boring Log.xlsx", "every sheet"),
                     ("BH-X - GSA<k>.xlsx", "the GRAPH sheet only"),
-                    ("BH-X - UCT ROCK cs-<n>.xlsx", "the graph sheet only"))):
+                    ("BH-X - UCT ROCK / UDS / BASALT ... <sample>.xlsx",
+                     "the graph sheet only"))):
                 ttk.Label(types_grid, text="\u2022  " + pattern,
                           foreground="#555").grid(row=r, column=0, sticky="w")
                 ttk.Label(types_grid, text="\u2192  " + what,

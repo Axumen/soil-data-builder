@@ -1,7 +1,7 @@
 # SoilDBBuilder
 
 Windows desktop tool that reads the soil-investigation Excel templates (NMC, LLPL,
-GSA, UCT rock and boring logs) and consolidates them into CSVs (and optionally
+GSA, UCT and boring logs) and consolidates them into CSVs (and optionally
 SQLite databases), exports the workbooks to PDF and merges them per borehole, and
 writes edited CSV values back into the GSA workbooks.
 

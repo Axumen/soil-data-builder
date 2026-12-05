@@ -109,14 +109,19 @@ BORING_LOG_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
-# UCT (rock) workbook -> export ONLY its 'graph' sheet.  e.g. 'BH-01 - UCT ROCK cs-9.xlsx'
-# The sample code is optional, and words after it are allowed: the template itself
-# is named 'BH-xx - UCT ROCK cs-xx Latest.xlsx'.
-UCT_ROCK_PATTERN = re.compile(
-    r"^(?P<prefix>[A-Za-z]+)-(?P<bnum>\d+)\s*-\s*UCT\s*ROCK"
-    r"(?:\s+(?P<stype>ss|cs|uds)\s*-?\s*(?P<snum>\d+))?\b[^\\/]*\.xlsx$",
+# UCT workbook -> export ONLY its 'graph' sheet. 'UCT' comes right after the
+# borehole id, then what was tested and the sample, in any words:
+#   'BH-01 - UCT ROCK cs-09.xlsx', 'BH-01 - UCT UDS uds-01.xlsx',
+#   'BH-01 - UCT BASALT cs-11.xlsx', 'BH-01 - UCT ROCK cs-9 Latest.xlsx'
+# Not 'BH-01 - xUCT ...': an x in front marks a file that is set aside. The blank
+# template, 'BH-xx - UCT ROCK cs-xx Latest.xlsx', is skipped too: xx is no number.
+UCT_PATTERN = re.compile(
+    r"^(?P<prefix>[A-Za-z]+)-(?P<bnum>\d+)\s*-\s*UCT(?=[\s_.-]|ROCK)(?P<rest>[^\\/]*)\.xlsx$",
     re.IGNORECASE,
 )
+# The sample in the rest of a UCT name: the first ss / cs / uds code with a number
+# ('cs-09', 'uds-01', 'cs9', 'CS - 11'), not part of a longer word.
+UCT_SAMPLE = re.compile(r"(?<![A-Za-z])(?P<stype>ss|cs|uds)\s*-?\s*(?P<snum>\d+)", re.IGNORECASE)
 
 # Text tokens allowed in the ll/pl/pi columns instead of a number. A long phrase can
 # be split across the ll/pl/pi cells, so its individual words are matched too.
@@ -566,7 +571,8 @@ def discover_pdf_targets(base_dir=None):
     """Workbooks to export:
       * 'BH-X - Boring Log.xlsx'         -> export ALL sheets
       * 'BH-X - GSA<k>.xlsx'             -> export ONLY the 'GRAPH' sheet
-      * 'BH-X - UCT ROCK cs-<n>.xlsx'    -> export ONLY the 'graph' sheet
+      * 'BH-X - UCT <...> cs-<n>.xlsx'   -> export ONLY the 'graph' sheet
+        (UCT ROCK, UCT UDS uds-<n>, UCT BASALT, ...)
 
     Each target carries its borehole id so the per-borehole PDFs can be merged,
     and `sheet`: the one sheet to export (None = all sheets).
@@ -586,13 +592,13 @@ def discover_pdf_targets(base_dir=None):
             targets.append(dict(path=path, kind="boring", bh=bh, num=0, sheet=None,
                                 label=bh + " - Boring Log"))
             continue
-        mu = UCT_ROCK_PATTERN.match(name)
+        mu = UCT_PATTERN.match(name)
         if mu:
             bh = "%s-%02d" % (mu.group("prefix").upper(), int(mu.group("bnum")))
-            sample = ("%s-%d" % (mu.group("stype").lower(), int(mu.group("snum")))
-                      if mu.group("snum") else "")
+            ms = UCT_SAMPLE.search(mu.group("rest"))
+            sample = "%s-%d" % (ms.group("stype").lower(), int(ms.group("snum"))) if ms else ""
             targets.append(dict(path=path, kind="uct", bh=bh, sheet="graph",
-                                num=int(mu.group("snum") or 0), sample=sample,
+                                num=int(ms.group("snum")) if ms else 0, sample=sample,
                                 label=os.path.splitext(name)[0]))
             continue
         mg = FILE_PATTERN.match(name)
@@ -612,7 +618,7 @@ def _pdf_merge_order(t):
 
 # File types the PDF export handles, in merge order, and their display names.
 PDF_KINDS = ("boring", "gsa", "uct")
-PDF_KIND_NAMES = {"boring": "boring log", "gsa": "GSA", "uct": "UCT rock"}
+PDF_KIND_NAMES = {"boring": "boring log", "gsa": "GSA", "uct": "UCT"}
 _PDF_KIND_ALIASES = {"boring": "boring", "boringlog": "boring", "boring-log": "boring",
                      "boring_log": "boring", "log": "boring", "bl": "boring",
                      "gsa": "gsa",
@@ -620,7 +626,7 @@ _PDF_KIND_ALIASES = {"boring": "boring", "boringlog": "boring", "boring-log": "b
                      "rock": "uct", "ucs": "uct"}
 
 NO_PDF_TARGETS = ("No workbooks to export: no 'BH-X - Boring Log.xlsx', "
-                  "'BH-X - GSA<number>.xlsx' or 'BH-X - UCT ROCK cs-<number>.xlsx' "
+                  "'BH-X - GSA<number>.xlsx' or 'BH-X - UCT ... .xlsx' "
                   "files found in:\n%s")
 
 
@@ -772,7 +778,7 @@ def _export_workbook_pdf(src, pdf_path, only_sheet=None):
 def export_pdf(base_dir=None, out_dir=None, merge=True, boreholes=None,
                merge_kinds=None, merged_dir=None, only=None, progress=None):
     """Export boring-log workbooks (all sheets), GSA workbooks (GRAPH sheet only)
-    and UCT rock workbooks (graph sheet only) to PDF into the output folder.
+    and UCT workbooks (graph sheet only) to PDF into the output folder.
 
     Each workbook gets its own PDF in `out_dir`, then - when `merge` is on - the
     PDFs belonging to the same borehole (same folder + BH id) are combined into one

@@ -5,6 +5,17 @@ What changed in each released version of SoilDBBuilder. The version is set in
 `SoilDBBuilder-v<version>.exe`. The running version shows in the window title,
 in the first line of every report file, and in the exe's Properties > Details.
 
+## Unreleased
+
+### Changed
+- **More UCT file names are recognised.** Any words may follow `UCT`, so
+  `BH-01 - UCT UDS uds-01.xlsx` and `BH-01 - UCT BASALT cs-11.xlsx` are exported
+  and merged like `BH-01 - UCT ROCK cs-09.xlsx`. The sample code is read wherever
+  it is (`cs-09`, `uds-01`, `ss-3`). A file with an x in front of UCT
+  (`BH-01 - xUCT ROCK cs-09.xlsx`) is set aside and not exported.
+- The file type is now called **UCT** instead of "UCT rock" (in the export window
+  and the report), since it covers soil (UDS) samples too.
+
 ## 1.2.0 (2026-12-05)
 
 ### Added

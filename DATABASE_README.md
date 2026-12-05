@@ -121,19 +121,36 @@ The **Export PDF** button (or `--export-pdf`) converts each workbook to its own 
   (e.g. `BH-01 - Boring Log.pdf`)
 - `BH-X - GSA<n>.xlsx` → **only the `GRAPH` sheet** is exported
   (e.g. `BH-01 - GSA1.pdf`)
-- `BH-X - UCT ROCK cs-<n>.xlsx` → **only the `graph` sheet** is exported
+- `BH-X - UCT … .xlsx` → **only the `graph` sheet** is exported
   (e.g. `BH-01 - UCT ROCK cs-9.pdf`); the `data` sheet is left out
 
 Other workbooks (NMC, LLPL, …) are ignored by the export.
 
-UCT rock file names are matched loosely: upper or lower case, the sample code
-(`cs-9`, `CS-9`, `cs9`) is optional, and words after it are allowed
-(`BH-01 - UCT ROCK cs-9 Latest.xlsx`). Two things follow from that: the blank
-template (`BH-xx - …`) is skipped because `xx` is not a borehole number, but a
-Windows copy such as `BH-01 - UCT ROCK cs-9 - Copy.xlsx` **is** picked up, and
-would be exported and merged as a second cs-9. Keep copies out of the search
-folder. A UCT workbook without a `graph` sheet fails with `sheet 'graph' not
-found`. UCT files are only exported to PDF; the database builds do not read them.
+A UCT workbook is any `.xlsx` whose name has **`UCT` right after the borehole
+id**, followed by whatever was tested and the sample, in any words:
+
+| File name | Shown as |
+|---|---|
+| `BH-01 - UCT ROCK cs-09.xlsx` | UCT cs-9 |
+| `BH-01 - UCT UDS uds-01.xlsx` | UCT uds-1 |
+| `BH-01 - UCT BASALT cs-11.xlsx` | UCT cs-11 |
+| `BH-01 - UCT ROCK cs-9 Latest.xlsx` | UCT cs-9 |
+| `BH-01 - UCT ROCK.xlsx` (no sample) | UCT |
+| `BH-01 - xUCT ROCK cs-09.xlsx` | **not exported**: an x in front of UCT sets a file aside |
+
+- Upper or lower case, and spaces around the dash, don't matter.
+- The sample is the first `cs`, `ss` or `uds` code with a number in the name
+  (`cs-09`, `cs9`, `uds - 1`); leading zeros don't count, so `cs-09` is cs-9. It
+  decides the order in `BH-X.pdf`: UCT files go by sample number. A name without
+  a sample code is exported too, labelled just `UCT`, and goes first.
+- The blank template (`BH-xx - UCT ROCK cs-xx Latest.xlsx`) is skipped because
+  `xx` is not a borehole number.
+- A Windows copy such as `BH-01 - UCT ROCK cs-9 - Copy.xlsx` **is** picked up and
+  would be exported and merged as a second cs-9. Keep copies out of the search
+  folder, or put an x in front of their UCT.
+- Every UCT workbook needs a `graph` sheet; one without it fails with `sheet
+  'graph' not found`. UCT files are only exported to PDF; the database builds do
+  not read them.
 
 ### Choosing what to export
 
@@ -153,7 +170,7 @@ borehole it found, with the files each one has:
       Contents of BH-X.pdf, first to last:
         [x] 1. Boring log   [▲] [▼]
         [x] 2. GSA          [▲] [▼]
-        [x] 3. UCT rock     [▲] [▼]
+        [x] 3. UCT          [▲] [▼]
         [Default order]
                                                   [Export]  [Cancel]
 ```
@@ -223,7 +240,7 @@ default `boring,gsa,uct`). The report header shows what was chosen:
   search:    D:\Project
   output:    D:\Project\Soil Data
   boreholes: BH-01, BH-02, BH-05  (3 of 12)
-  merge:     GSA + UCT rock into BH-X.pdf
+  merge:     GSA + UCT into BH-X.pdf
   merged to: D:\Project
 ```
 
@@ -265,7 +282,7 @@ In the window, **Re-export failed** then exports the failed workbook and merges
 As soon as a borehole's workbooks are exported, its PDFs (same folder **and**
 same BH id) are combined into one file, `BH-X.pdf`, in the **merged folder** (by
 default the exe's folder, just outside the borehole folders). By default it holds
-the **boring log first, then GSA1, GSA2, … in numeric order, then the UCT rock
+the **boring log first, then GSA1, GSA2, … in numeric order, then the UCT
 tests by sample number** (cs-9 before cs-10); the export window can leave types
 out or change their order:
 
@@ -599,7 +616,7 @@ Searches the workspace **and one level of subfolders** for `*.xlsx` files matchi
 ```
 {BH id}-{number1} - {Test id}{number}.xlsx      e.g.  BH-01 - NMC1.xlsx, P-145 - GSA2.xlsx
 {BH id}-{number1} - Boring Log.xlsx             e.g.  BH-1 - Boring Log.xlsx
-{BH id}-{number1} - UCT ROCK cs-{n}.xlsx        e.g.  P-145 - UCT ROCK cs-3.xlsx
+{BH id}-{number1} - UCT {anything}.xlsx        e.g.  P-145 - UCT ROCK cs-3.xlsx, BH-01 - UCT UDS uds-01.xlsx
 ```
 
 - The **borehole id is read from the file name**, not the folder: any letters, a
