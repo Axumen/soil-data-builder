@@ -349,8 +349,10 @@ SELECT
 FROM samples s
 JOIN boreholes b           ON b.borehole_id = s.borehole_id
 LEFT JOIN index_properties ip ON ip.sample_id = s.sample_id
-ORDER BY b.borehole_id, (s.depth_from_m IS NULL), s.depth_from_m, s.depth_to_m,
-         s.sample_number;
+-- boreholes in natural order (P-20 before P-145): prefix, then number
+ORDER BY substr(b.borehole_id, 1, instr(b.borehole_id, '-')),
+         CAST(substr(b.borehole_id, instr(b.borehole_id, '-') + 1) AS INTEGER),
+         (s.depth_from_m IS NULL), s.depth_from_m, s.depth_to_m, s.sample_number;
 """
 
 
@@ -553,7 +555,7 @@ def discover(base_dir=None):
             num=int(m.group("tnum")),
             path=path,
         ))
-    found.sort(key=lambda f: (f["bh"], f["test"], f["num"]))
+    found.sort(key=lambda f: (bh_sort_key(f["bh"]), f["test"], f["num"]))
     return found
 
 
@@ -605,7 +607,7 @@ def discover_pdf_targets(base_dir=None):
 
 
 def _pdf_merge_order(t):
-    return (t["bh"], PDF_KINDS.index(t["kind"]), t["num"], t["path"])
+    return (bh_sort_key(t["bh"]), PDF_KINDS.index(t["kind"]), t["num"], t["path"])
 
 
 # File types the PDF export handles, in merge order, and their display names.
@@ -620,6 +622,14 @@ _PDF_KIND_ALIASES = {"boring": "boring", "boringlog": "boring", "boring-log": "b
 NO_PDF_TARGETS = ("No workbooks to export: no 'BH-X - Boring Log.xlsx', "
                   "'BH-X - GSA<number>.xlsx' or 'BH-X - UCT ROCK cs-<number>.xlsx' "
                   "files found in:\n%s")
+
+
+def bh_sort_key(bh):
+    """Natural order for borehole ids: by prefix, then by number, so 'P-20' comes
+    before 'P-145' and 'BH-09' before 'BH-10' (plain text order gets the first
+    wrong once numbers reach three digits)."""
+    m = re.match(r"^([A-Za-z]+)-(\d+)$", str(bh))
+    return (m.group(1).upper(), int(m.group(2)), "") if m else (str(bh).upper(), -1, str(bh))
 
 
 def bh_id(text):
@@ -648,7 +658,8 @@ def pdf_borehole_groups(base_dir=None):
     for t in discover_pdf_targets(base_dir):
         groups.setdefault((os.path.dirname(t["path"]), t["bh"]), []).append(t)
     return [dict(key=k, folder=k[0], bh=k[1], targets=v)
-            for k, v in sorted(groups.items(), key=lambda kv: (kv[0][1], kv[0][0]))]
+            for k, v in sorted(groups.items(),
+                               key=lambda kv: (bh_sort_key(kv[0][1]), kv[0][0]))]
 
 
 def _merge_pdfs(pdf_paths, out_path):
@@ -815,7 +826,7 @@ def export_pdf(base_dir=None, out_dir=None, merge=True, boreholes=None,
                     want_ids.add(i)
                 else:
                     missing.append(str(b).strip())
-        missing = sorted(want_ids - {t["bh"] for t in targets}) + missing
+        missing = sorted(want_ids - {t["bh"] for t in targets}, key=bh_sort_key) + missing
         targets = [t for t in targets if t["bh"] in want_ids or key_of(t) in want_keys]
 
     # a BH id found in more than one folder is shown with its folder name
@@ -828,7 +839,7 @@ def export_pdf(base_dir=None, out_dir=None, merge=True, boreholes=None,
         return "%s (%s)" % (b, os.path.basename(f) or "root") \
             if len(folders_per_id[b]) > 1 else b
 
-    chosen = sorted({key_of(t) for t in targets}, key=lambda k: (k[1], k[0]))
+    chosen = sorted({key_of(t) for t in targets}, key=lambda k: (bh_sort_key(k[1]), k[0]))
     L = ["=== PDF export ===",
          "  search:    %s" % base_dir,
          "  output:    %s" % out_dir,
@@ -901,7 +912,8 @@ def export_pdf(base_dir=None, out_dir=None, merge=True, boreholes=None,
                  " + ".join(PDF_KIND_NAMES[k] for k in kinds))
         used = {}                      # output stem -> folder, to avoid collisions
         merged_n = merge_failed = 0
-        for (folder, bh), items in sorted(groups.items()):
+        for (folder, bh), items in sorted(groups.items(),
+                                          key=lambda kv: (bh_sort_key(kv[0][1]), kv[0][0])):
             items = [x for x in items if x[0]["kind"] in kinds]
             items.sort(key=lambda x: (kinds.index(x[0]["kind"]), x[0]["num"], x[0]["path"]))
             if len(items) < 2:
@@ -1812,7 +1824,9 @@ SELECT borehole_id, sample_code, sample_type, sample_number,
        uds_mc_pct, uds_ll, uds_pl,
        uscs, consistency, description, source_file
 FROM boring_log_samples
-ORDER BY borehole_id,
+-- boreholes in natural order (P-20 before P-145): prefix, then number
+ORDER BY substr(borehole_id, 1, instr(borehole_id, '-')),
+         CAST(substr(borehole_id, instr(borehole_id, '-') + 1) AS INTEGER),
          (test_depth_m IS NULL AND depth_from_m IS NULL),
          COALESCE(test_depth_m, depth_from_m),
          sample_type, sample_number;
@@ -1836,7 +1850,7 @@ def discover_boring_logs(base_dir=None):
             bh="%s-%02d" % (m.group("prefix").upper(), int(m.group("bnum"))),
             path=path,
         ))
-    found.sort(key=lambda f: (f["bh"], f["path"]))
+    found.sort(key=lambda f: (bh_sort_key(f["bh"]), f["path"]))
     return found
 
 
@@ -2091,7 +2105,7 @@ def _bl_sort_key(r):
     """Borehole -> depth -> sample type -> number."""
     stype, snum = norm_sample(r["code"])
     d = r["test_depth"] if r["test_depth"] is not None else r["depth_from"]
-    return (r["bh"], d is None, d if d is not None else 0.0,
+    return (bh_sort_key(r["bh"]), d is None, d if d is not None else 0.0,
             _BL_TYPE_RANK.get(stype, 9), snum)
 
 
@@ -2343,8 +2357,10 @@ SELECT
 FROM samples s
 JOIN boreholes b           ON b.borehole_id = s.borehole_id
 LEFT JOIN index_properties ip ON ip.sample_id = s.sample_id
-ORDER BY b.borehole_id, (s.depth_from_m IS NULL), s.depth_from_m, s.depth_to_m,
-         s.sample_number;
+-- boreholes in natural order (P-20 before P-145): prefix, then number
+ORDER BY substr(b.borehole_id, 1, instr(b.borehole_id, '-')),
+         CAST(substr(b.borehole_id, instr(b.borehole_id, '-') + 1) AS INTEGER),
+         (s.depth_from_m IS NULL), s.depth_from_m, s.depth_to_m, s.sample_number;
 """
 
 
@@ -2468,7 +2484,7 @@ def build_merged(base_dir=None, out_dir=None, write_db=False, merged_dir=None):
                 m["notes"] = "; ".join(x for x in (m.get("notes"), note) if x)
         merged.append(m)
 
-    merged.sort(key=lambda m: (m["bh"],
+    merged.sort(key=lambda m: (bh_sort_key(m["bh"]),
                                m["depth_from"] is None,
                                m["depth_from"] if m["depth_from"] is not None else 0.0,
                                norm_sample(m["code"])[0], norm_sample(m["code"])[1]))

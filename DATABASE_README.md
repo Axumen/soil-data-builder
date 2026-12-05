@@ -70,17 +70,21 @@ something the PDF export honours. The log pane sits outside the tabs on purpose:
 a report survives a tab switch, and the import tab's **live filter** keeps
 re-rendering the same report in place (no re-run).
 
-Drop the exe in the project folder, next to (or one folder above) your Excel
-files, and run it:
+Drop the exe in the project folder, next to the borehole folders, and run it:
 
 ```
 D:\Project\
   SoilDBBuilder.exe
-  Boring Logs\                 <- the workbooks (searched)
-  BH-01.pdf, BH-02.pdf, ...    <- merged folder: one merged PDF per borehole
+  BH-01\    BH-1 - Boring Log.xlsx, BH-01 - GSA1.xlsx, BH-01 - UCT ROCK cs-9.xlsx, ...
+  BH-02\    ...                                  <- one folder per borehole (searched)
+  P-145\    P-145 - Boring Log.xlsx, P-145 - GSA1.xlsx, ...
+  BH-01.pdf, BH-02.pdf, P-145.pdf, ...          <- merged folder: one merged PDF per borehole
   Summary of Field and Laboratory Test Results.csv
-  Soil Data\                   <- output folder: individual PDFs, working CSVs, (.db)
+  Soil Data\                                    <- output folder: individual PDFs, working CSVs, (.db)
 ```
+
+The workbooks may also sit directly next to the exe, or all in one subfolder: the
+search covers the exe's folder and one level of subfolders, whatever their names.
 
 Headless run (also honours the include and output options):
 
@@ -533,11 +537,21 @@ destroying the columns.
 Searches the workspace **and one level of subfolders** for `*.xlsx` files matching:
 
 ```
-{BH id}-{number1} - {Test id}{number}.xlsx      e.g.  BH-01 - NMC1.xlsx
+{BH id}-{number1} - {Test id}{number}.xlsx      e.g.  BH-01 - NMC1.xlsx, P-145 - GSA2.xlsx
+{BH id}-{number1} - Boring Log.xlsx             e.g.  BH-1 - Boring Log.xlsx
+{BH id}-{number1} - UCT ROCK cs-{n}.xlsx        e.g.  P-145 - UCT ROCK cs-3.xlsx
 ```
 
+- The **borehole id is read from the file name**, not the folder: any letters, a
+  hyphen, then a number — `BH-01`, `P-145`, `TP-3`, `MW-12` all work, side by side
+  in one project. The letters are upper-cased (`bh-1` → `BH-1`).
 - `{number1}` is the borehole number and may be zero-padded (`01`) or not (`1`);
-  it is normalised, so `BH-1` and `BH-01` both become `BH-01`.
+  it is normalised to at least two digits, so `BH-1` and `BH-01` both become
+  `BH-01` (and `P-5` becomes `P-05`; `P-145` stays as it is).
+- Boreholes are listed and ordered **by prefix, then by number**: `BH-09`,
+  `BH-10`, then `P-20`, `P-145` (not text order, which would put `P-145` first).
+- Not recognised: a letter after the number (`BH-03A`), no hyphen (`BH04`), or a
+  number before the letters. Such files are skipped without a message.
 - The separator around the middle ` - ` is optional (a plain `-` also works).
 - Recognised tests: `NMC`, `LLPL`, `GSA`.
 - Borehole numbers do **not** have to be contiguous (`BH-01`, `BH-04`, `BH-09`, …),
