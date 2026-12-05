@@ -275,19 +275,27 @@ A `FAILED` line shows Excel's own message. Three causes get special handling:
 
   Fix or delete that sheet and export again for the complete log. In this
   fallback, header/footer page numbers count each sheet separately.
-- **A sheet that repeats columns on every page.** When a sheet has *Columns to
-  repeat at left* (Page Layout > Print Titles) as wide as the page, nothing else
-  fits beside them and Excel refuses to print it (`Document not saved`). The tool
-  then exports that sheet once more without the repeated columns and notes it;
-  the rows to repeat at top (the log header) stay:
+- **A sheet Excel will not save as PDF.** When Excel refuses a sheet
+  (`Document not saved`) the tool tries again, one step further each time, and
+  stops at the first that works:
+  1. without the columns repeated on every page (Print Titles > *Columns to repeat
+     at left*), keeping the rows repeated at the top;
+  2. without any print titles;
+  3. from a copy of the sheet in a new workbook;
+  4. laid out for the *Microsoft Print to PDF* printer instead of Excel's own;
+  5. printed with *Microsoft Print to PDF*.
+
+  The workbook is only read, never changed, and the printer is set back
+  afterwards. The report notes what worked:
 
   ```
-  exported BH-01 - BORING LOG.xlsx  (all sheets) -> BH-01 - BORING LOG.pdf
-    note: sheet 'BH-1' printed without its repeated columns ($A:$AK): Excel could not print it with them
+  exported BH-01 - Boring Log.xlsx  (all sheets) -> BH-01 - Boring Log.pdf
+    note: sheet 'BH-1' printed with 'Microsoft Print to PDF on Ne01:': Excel could not save it as PDF itself
   ```
 
-  The workbook is only read, never changed. To get rid of the note, clear
-  *Columns to repeat at left* in the workbook.
+  If nothing works, the `FAILED` line lists each attempt in `[tried ...]`, with
+  Excel's printer and whether the sheet prints when its print area is ignored
+  (a test only, not kept).
 
 When a workbook fails, its borehole is still merged from the PDFs that did export,
 and the report says what is missing:

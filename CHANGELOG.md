@@ -8,10 +8,11 @@ in the first line of every report file, and in the exe's Properties > Details.
 ## Unreleased
 
 ### Fixed
-- A sheet that repeats columns on every page (Print Titles > Columns to repeat
-  at left) as wide as the page made Excel refuse to print it (`Document not
-  saved`), so its boring log was not exported. It is now exported without the
-  repeated columns, with a note in the report.
+- Boring logs whose sheet Excel refused to save as PDF (`Document not saved`)
+  were not exported. Such a sheet is now tried again without its repeated
+  columns, without its print titles, from a copy in a new workbook, and with the
+  *Microsoft Print to PDF* printer; the report notes what worked, or lists every
+  attempt when nothing did.
 
 ## 1.3.0 (2026-12-05)
 

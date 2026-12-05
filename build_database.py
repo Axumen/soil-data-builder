@@ -67,6 +67,7 @@ import shutil
 import sqlite3
 import sys
 import tempfile
+import time
 
 import openpyxl
 
@@ -732,31 +733,151 @@ def _file_locked(path):
         return False
 
 
+def _pdf_printer():
+    """Excel's name for the 'Microsoft Print to PDF' printer, e.g. 'Microsoft Print
+    to PDF on Ne01:', or None when it is not installed (or not on Windows)."""
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                            r"Software\Microsoft\Windows NT\CurrentVersion\Devices") as k:
+            value = winreg.QueryValueEx(k, "Microsoft Print to PDF")[0]   # 'winspool,Ne01:'
+        port = str(value).split(",")[-1].strip()
+        return "Microsoft Print to PDF on %s" % port if port else None
+    except Exception:
+        return None
+
+
+def _print_titles_name(sh):
+    """The sheet's 'Print_Titles' name (Page Layout > Print Titles), or None.
+    Changing the name, unlike sheet.PageSetup, works on a protected sheet."""
+    try:
+        for n in sh.Parent.Names:
+            sheet, _, name = str(n.Name).rpartition("!")
+            if name.lower() == "print_titles" and \
+                    sheet.strip("'").replace("''", "'").lower() == str(sh.Name).lower():
+                return n
+    except Exception:
+        pass
+    return None
+
+
+_TITLE_ROWS = re.compile(r"(?:'(?:[^']|'')*'|[^,=']+)!\$?\d+:\$?\d+")
+
+
 def _export_sheet(sh, path, notes=None):
-    """Export one sheet to PDF. When Excel refuses ('Document not saved') and the
-    sheet repeats columns on every page (Page Layout > Print Titles > Columns to
-    repeat at left), try once more without them: a sheet whose repeated columns
-    are as wide as the page leaves no room for anything else on it, and Excel then
-    cannot print it at all. The workbook is open read-only and never saved, so the
-    file itself is not changed. What was done goes into `notes`."""
+    """Export one sheet to PDF. When Excel refuses it ('Document not saved'), try
+    again, one step further each time: without the columns repeated on every page
+    (Print Titles > Columns to repeat at left), without any print titles, and
+    copied into a new workbook. The workbook is open read-only and never saved, so
+    the file itself is not changed; what worked goes into `notes`. If nothing
+    works, the error lists every attempt, whether the sheet prints when its print
+    area is ignored (a test only, not kept), and Excel's printer."""
     try:
         sh.ExportAsFixedFormat(0, path)               # 0 = xlTypePDF
         return
-    except Exception as first:
+    except Exception as e:
+        first = _com_error_text(e)
+    tried = []
+
+    def attempt(what, change):
         try:
-            cols = sh.PageSetup.PrintTitleColumns
-        except Exception:
-            cols = None
-        if not cols:
-            raise
-        try:
-            sh.PageSetup.PrintTitleColumns = ""
+            change()
             sh.ExportAsFixedFormat(0, path)
-        except Exception:
-            raise first
+        except Exception as e:
+            err = _com_error_text(e)
+            tried.append("%s: %s" % (what, "same error" if err == first else err))
+            return False
         if notes is not None:
-            notes.append("sheet '%s' printed without its repeated columns (%s): Excel "
-                         "could not print it with them" % (sh.Name, cols))
+            notes.append("sheet '%s' printed %s: Excel could not print it as it is set "
+                         "up" % (sh.Name, what))
+        return True
+
+    titles = _print_titles_name(sh)
+    if titles is not None:
+        refers = str(titles.RefersTo)
+        rows = ",".join(_TITLE_ROWS.findall(refers))
+        if rows and "=" + rows != refers:
+            def no_columns():
+                titles.RefersTo = "=" + rows
+            if attempt("without its repeated columns (%s)" % refers.lstrip("="), no_columns):
+                return
+        if attempt("without its print titles", titles.Delete):
+            return
+
+    def copied():
+        excel = sh.Application
+        sh.Copy()                                     # into a new workbook
+        nb = excel.ActiveWorkbook
+        try:
+            nb.Worksheets(1).ExportAsFixedFormat(0, path)
+        finally:
+            nb.Close(False)
+    try:
+        copied()
+        if notes is not None:
+            notes.append("sheet '%s' printed from a copy in a new workbook: Excel could "
+                         "not print it in its own workbook" % sh.Name)
+        return
+    except Exception as e:
+        err = _com_error_text(e)
+        tried.append("copied to a new workbook: %s" % ("same error" if err == first else err))
+
+    pdf_printer = _pdf_printer()
+    if pdf_printer:
+        excel = sh.Application
+        try:
+            before = excel.ActivePrinter
+        except Exception:
+            before = None
+        try:
+            excel.ActivePrinter = pdf_printer
+        except Exception as e:
+            tried.append("laid out for '%s': cannot switch to it (%s)" % (
+                pdf_printer, _com_error_text(e)))
+        else:
+            try:
+                if attempt("laid out for '%s'" % pdf_printer, lambda: None):
+                    return
+                try:
+                    if os.path.exists(path):
+                        os.remove(path)
+                    sh.PrintOut(PrintToFile=True, PrToFileName=path)
+                    for _ in range(50):                   # the driver may lag
+                        if os.path.exists(path) and os.path.getsize(path):
+                            break
+                        time.sleep(0.2)
+                    if not (os.path.exists(path) and os.path.getsize(path)):
+                        raise RuntimeError("no file was written")
+                    if notes is not None:
+                        notes.append("sheet '%s' printed with '%s': Excel could not save "
+                                     "it as PDF itself" % (sh.Name, pdf_printer))
+                    return
+                except Exception as e:
+                    tried.append("printed with '%s': %s" % (pdf_printer, _com_error_text(e)))
+            finally:
+                if before:
+                    try:
+                        excel.ActivePrinter = before
+                    except Exception:
+                        pass
+    else:
+        tried.append("'Microsoft Print to PDF' printer: not installed")
+
+    probe = os.path.join(tempfile.mkdtemp(prefix="soildb_probe_"), "probe.pdf")
+    try:
+        sh.ExportAsFixedFormat(0, probe, IgnorePrintAreas=True)
+        tried.append("ignoring its print area (a test only): prints")
+    except Exception as e:
+        err = _com_error_text(e)
+        tried.append("ignoring its print area (a test only): %s" % (
+            "same error" if err == first else err))
+    finally:
+        shutil.rmtree(os.path.dirname(probe), ignore_errors=True)
+    try:
+        tried.append("Excel's printer: %s" % sh.Application.ActivePrinter)
+    except Exception:
+        pass
+    raise RuntimeError("%s [tried %s]" % (first, "; ".join(tried)))
 
 
 def _export_sheets_separately(wb, pdf_path, notes=None):
