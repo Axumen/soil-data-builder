@@ -5,6 +5,13 @@ What changed in each released version of SoilDBBuilder. The version is set in
 `SoilDBBuilder-v<version>.exe`. The running version shows in the window title,
 in the first line of every report file, and in the exe's Properties > Details.
 
+## Unreleased
+
+### Changed
+- A sheet Excel's printer cannot lay out is now laid out for the **Adobe PDF**
+  printer when Adobe Acrobat is installed, and for *Microsoft Print to PDF* only
+  if Adobe PDF is not there or does not work.
+
 ## 1.3.1 (2026-12-05)
 
 ### Fixed

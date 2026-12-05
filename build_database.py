@@ -733,18 +733,29 @@ def _file_locked(path):
         return False
 
 
-def _pdf_printer():
-    """Excel's name for the 'Microsoft Print to PDF' printer, e.g. 'Microsoft Print
-    to PDF on Ne01:', or None when it is not installed (or not on Windows)."""
+# PDF printers a refused sheet is laid out for, in order of preference.
+PDF_PRINTERS = ("Adobe PDF", "Microsoft Print to PDF")
+
+
+def _pdf_printers():
+    """The installed PDF_PRINTERS as [(printer, Excel's name for it)], e.g.
+    ('Adobe PDF', 'Adobe PDF on Ne01:'); empty when none is (or not on Windows)."""
     try:
         import winreg
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
                             r"Software\Microsoft\Windows NT\CurrentVersion\Devices") as k:
-            value = winreg.QueryValueEx(k, "Microsoft Print to PDF")[0]   # 'winspool,Ne01:'
-        port = str(value).split(",")[-1].strip()
-        return "Microsoft Print to PDF on %s" % port if port else None
+            found = []
+            for device in PDF_PRINTERS:
+                try:
+                    value = winreg.QueryValueEx(k, device)[0]     # 'winspool,Ne01:'
+                except OSError:
+                    continue
+                port = str(value).split(",")[-1].strip()
+                if port:
+                    found.append((device, "%s on %s" % (device, port)))
+            return found
     except Exception:
-        return None
+        return []
 
 
 def _print_titles_name(sh):
@@ -805,40 +816,54 @@ def _export_sheet(sh, path, notes=None):
         note("%s: %s" % (what, why))
         return True
 
-    # Every further step runs laid out for Microsoft Print to PDF when it is there.
-    pdf_printer = _pdf_printer()
-    switched = False
-    if not pdf_printer:
-        tried.append("'Microsoft Print to PDF' printer: not installed")
-    else:
+    # Steps 1-2 use a PDF printer instead of Excel's own, and every further step
+    # keeps the first one Excel could switch to.
+    printers = _pdf_printers()
+    keep = None
+
+    def switch(name):
         try:
-            excel.ActivePrinter = pdf_printer
-            switched = True
+            excel.ActivePrinter = name
+            return True
         except Exception as e:
-            failed("switching to '%s'" % pdf_printer, e)
-    on = " laid out for '%s'" % pdf_printer if switched else ""
+            failed("switching to '%s'" % name, e)
+            return False
+
+    if not printers:
+        tried.append("no PDF printer installed (%s)" % " or ".join(
+            "'%s'" % p for p in PDF_PRINTERS))
     try:
-        # 1-2: the PDF printer, as it is / printing with it
-        if switched:
-            why = ("Excel's printer%s could not lay it out" %
-                   (" ('%s')" % printer if printer else ""))
-            if attempt(on.strip(), lambda: None, why):
+        # 1: laid out for Adobe PDF, then for Microsoft Print to PDF
+        why = ("Excel's printer%s could not lay it out" %
+               (" ('%s')" % printer if printer else ""))
+        for device, name in printers:
+            if not switch(name):
+                continue
+            keep = keep or name
+            if attempt("laid out for '%s'" % name, lambda: None, why):
                 return
-            try:
-                if os.path.exists(path):
-                    os.remove(path)
-                sh.PrintOut(PrintToFile=True, PrToFileName=path)
-                for _ in range(50):                   # the driver may lag
-                    if os.path.exists(path) and os.path.getsize(path):
-                        break
-                    time.sleep(0.2)
-                if not (os.path.exists(path) and os.path.getsize(path)):
-                    raise RuntimeError("no file was written")
-                note("printed with '%s': Excel could not save it as PDF itself"
-                     % pdf_printer)
-                return
-            except Exception as e:
-                failed("printed with '%s'" % pdf_printer, e)
+
+        # 2: printed with Microsoft Print to PDF (Adobe PDF would print PostScript)
+        for device, name in printers:
+            if device == "Microsoft Print to PDF" and switch(name):
+                try:
+                    if os.path.exists(path):
+                        os.remove(path)
+                    sh.PrintOut(PrintToFile=True, PrToFileName=path)
+                    for _ in range(50):               # the driver may lag
+                        if os.path.exists(path) and os.path.getsize(path):
+                            break
+                        time.sleep(0.2)
+                    if not (os.path.exists(path) and os.path.getsize(path)):
+                        raise RuntimeError("no file was written")
+                    note("printed with '%s': Excel could not save it as PDF itself"
+                         % name)
+                    return
+                except Exception as e:
+                    failed("printed with '%s'" % name, e)
+        if keep and not switch(keep):
+            keep = None
+        on = " laid out for '%s'" % keep if keep else ""
 
         # 3: a copy in a new workbook
         try:
@@ -870,7 +895,7 @@ def _export_sheet(sh, path, notes=None):
                        "Excel could not print it with them"):
                 return
     finally:
-        if switched and printer:
+        if printers and printer:
             try:
                 excel.ActivePrinter = printer
             except Exception:
