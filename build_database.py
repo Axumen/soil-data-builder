@@ -54,7 +54,8 @@ Merging (a sample may appear in several files):
   * conflicts are recorded in the `notes` column.
 
 Outputs:
-  * soil_investigation.db, schema.sql, soil_samples_by_depth.csv
+  * soil_samples_by_depth.csv, cell_map.csv
+    (+ soil_investigation.db, schema.sql when the SQLite files are asked for)
 """
 
 import csv
@@ -86,9 +87,11 @@ OUT_DIR_NAME = "Soil Data"                   # default output folder name
 OUT_BL_DB = "boring_log.db"
 OUT_BL_CSV = "boring_log_samples.csv"
 
-# the GSA + boring-log merge is a SEPARATE product too
+# the GSA + boring-log merge is a SEPARATE product too. Its CSV is a deliverable,
+# so it goes to the merged folder (next to the exe) under a readable name; the
+# optional .db stays in the output folder with the other working files.
 OUT_MERGED_DB = "merged_soil_investigation.db"
-OUT_MERGED_CSV = "merged_samples_by_depth.csv"
+OUT_MERGED_CSV = "Summary of Field and Laboratory Test Results.csv"
 
 EXTRACTED_TESTS = ("NMC", "LLPL", "GSA")
 
@@ -139,6 +142,33 @@ def get_base_dir():
 def default_out_dir():
     """Default output folder: '<exe dir>/Soil Data'."""
     return os.path.join(get_base_dir(), OUT_DIR_NAME)
+
+
+def default_merged_dir():
+    """Default folder for the merged results (the per-borehole 'BH-X.pdf' files
+    and the field + lab summary CSV): the exe's own folder, i.e. next to the
+    borehole folders rather than inside the output folder."""
+    return get_base_dir()
+
+
+def _connect(db_path, write_db):
+    """SQLite connection for a build. The reports are made from SQL queries, so a
+    database is always needed; without `write_db` it lives in memory only and no
+    .db file is written (an old one is left as it is)."""
+    if not write_db:
+        return sqlite3.connect(":memory:")
+    if os.path.exists(db_path):
+        os.remove(db_path)
+    return sqlite3.connect(db_path)
+
+
+def _open_csv_for_write(path):
+    """open() for writing a CSV, with a clear message when Excel has it open."""
+    try:
+        return open(path, "w", newline="", encoding="utf-8")
+    except PermissionError:
+        raise RuntimeError("%s is open in another program (Excel?) - close it and "
+                           "run again" % path) from None
 
 
 def _norm(path):
@@ -729,40 +759,44 @@ def _export_workbook_pdf(src, pdf_path, only_sheet=None):
 
 
 def export_pdf(base_dir=None, out_dir=None, merge=True, boreholes=None,
-               merge_kinds=None):
+               merge_kinds=None, merged_dir=None):
     """Export boring-log workbooks (all sheets), GSA workbooks (GRAPH sheet only)
     and UCT rock workbooks (graph sheet only) to PDF into the output folder.
 
-    Each workbook gets its own PDF, then - when `merge` is on - the PDFs belonging
-    to the same borehole (same folder + BH id) are combined, boring log first, into
-    one '<BH id>.pdf'. A borehole with only one PDF to merge gets no merged file.
+    Each workbook gets its own PDF in `out_dir`, then - when `merge` is on - the
+    PDFs belonging to the same borehole (same folder + BH id) are combined into one
+    '<BH id>.pdf' in `merged_dir` (default: the exe's folder). A borehole with only
+    one PDF to merge gets no merged file.
 
     `boreholes` limits the export to some boreholes: BH ids ('BH-07', 'bh-7') and/or
     (folder, BH id) keys from pdf_borehole_groups(). None exports every borehole.
-    `merge_kinds` chooses what the merged PDFs contain: any of 'boring', 'gsa' and
-    'uct' (None = all). The individual PDFs are exported either way.
+    `merge_kinds` chooses what the merged PDFs contain and in which order: any of
+    'boring', 'gsa' and 'uct', listed first to last (None = all three, in that
+    order). Within a type, GSA files go by number and UCT files by sample number.
+    The individual PDFs are exported either way.
 
     Returns a text report of the exports.
     """
     base_dir = _norm(base_dir or get_base_dir())
     out_dir = _norm(out_dir or default_out_dir())
+    merged_dir = _norm(merged_dir or default_merged_dir())
     targets = discover_pdf_targets(base_dir)
     if not targets:
         return NO_PDF_TARGETS % base_dir
 
-    # ---- what goes into the merged PDFs ----
-    kinds, bad = set(), []
+    # ---- what goes into the merged PDFs, in the order given ----
+    kinds, bad = [], []
     for k in (PDF_KINDS if merge_kinds is None else merge_kinds):
         token = str(k).strip().lower().replace(" ", "")
         if not token:
             continue
         if token in _PDF_KIND_ALIASES:
-            kinds.add(_PDF_KIND_ALIASES[token])
+            if _PDF_KIND_ALIASES[token] not in kinds:
+                kinds.append(_PDF_KIND_ALIASES[token])
         else:
             bad.append(str(k).strip())
     if bad:
         return "Unknown merge type(s): %s - use: %s." % (", ".join(bad), ", ".join(PDF_KINDS))
-    kinds = [k for k in PDF_KINDS if k in kinds]            # in merge order
 
     # ---- which boreholes ----
     def key_of(t):
@@ -805,6 +839,8 @@ def export_pdf(base_dir=None, out_dir=None, merge=True, boreholes=None,
         L.append("  not found: %s" % ", ".join(missing))
     L.append("  merge:     %s" % (" + ".join(PDF_KIND_NAMES[k] for k in kinds)
                                   + " into BH-X.pdf" if merge and kinds else "off"))
+    if merge and kinds:
+        L.append("  merged to: %s" % merged_dir)
     if not targets:
         L.append("Nothing to export: none of the chosen boreholes were found.")
         return "\n".join(L)
@@ -859,6 +895,7 @@ def export_pdf(base_dir=None, out_dir=None, merge=True, boreholes=None,
         for t, pdf_path in produced:
             groups.setdefault(key_of(t), []).append((t, pdf_path))
 
+        os.makedirs(merged_dir, exist_ok=True)
         L.append("")
         L.append("=== Merge per borehole (%s) ===" %
                  " + ".join(PDF_KIND_NAMES[k] for k in kinds))
@@ -866,7 +903,7 @@ def export_pdf(base_dir=None, out_dir=None, merge=True, boreholes=None,
         merged_n = merge_failed = 0
         for (folder, bh), items in sorted(groups.items()):
             items = [x for x in items if x[0]["kind"] in kinds]
-            items.sort(key=lambda x: _pdf_merge_order(x[0]))
+            items.sort(key=lambda x: (kinds.index(x[0]["kind"]), x[0]["num"], x[0]["path"]))
             if len(items) < 2:
                 L.append("  %s: %s - nothing to merge" % (
                     bh, "1 PDF" if items else "no PDF of the chosen types"))
@@ -876,7 +913,7 @@ def export_pdf(base_dir=None, out_dir=None, merge=True, boreholes=None,
                 # same BH id in another folder - disambiguate with the folder name
                 stem = "%s (%s)" % (bh, os.path.basename(folder) or "root")
             used[stem] = folder
-            merged_path = os.path.join(out_dir, stem + ".pdf")
+            merged_path = os.path.join(merged_dir, stem + ".pdf")
             try:
                 if _file_locked(merged_path):
                     raise RuntimeError("%s is open in another program (a PDF viewer?) "
@@ -1381,7 +1418,7 @@ def merge_sample(bh, code, cs):
 # ----------------------------------------------------------------------------
 # Build
 # ----------------------------------------------------------------------------
-def build(base_dir=None, include=None, out_dir=None):
+def build(base_dir=None, include=None, out_dir=None, write_db=False):
     base_dir = _norm(base_dir or get_base_dir())
     out_dir = _norm(out_dir or default_out_dir())
     include = set(include) if include else set(EXTRACTED_TESTS)
@@ -1392,10 +1429,7 @@ def build(base_dir=None, include=None, out_dir=None):
     schema_path = os.path.join(out_dir, OUT_SCHEMA)
     csv_path = os.path.join(out_dir, OUT_CSV)
 
-    if os.path.exists(db_path):
-        os.remove(db_path)
-
-    conn = sqlite3.connect(db_path)
+    conn = _connect(db_path, write_db)
     conn.executescript(SCHEMA_SQL)
 
     files = discover(base_dir)
@@ -1469,7 +1503,7 @@ def build(base_dir=None, include=None, out_dir=None):
     conn.commit()
 
     # CSV
-    with open(csv_path, "w", newline="", encoding="utf-8") as f:
+    with _open_csv_for_write(csv_path) as f:
         writer = csv.writer(f)
         writer.writerow([
             "borehole_id", "sample_code", "sample_type", "sample_number",
@@ -1482,12 +1516,13 @@ def build(base_dir=None, include=None, out_dir=None):
         for row in conn.execute("SELECT * FROM v_index_properties"):
             writer.writerow(row)
 
-    with open(schema_path, "w", encoding="utf-8") as f:
-        f.write(SCHEMA_SQL.lstrip())
+    if write_db:
+        with open(schema_path, "w", encoding="utf-8") as f:
+            f.write(SCHEMA_SQL.lstrip())
 
     # cell map (for the CSV -> GSA import) - persist field -> source file/sheet/cell
     cell_map_path = os.path.join(out_dir, OUT_CELLMAP)
-    with open(cell_map_path, "w", newline="", encoding="utf-8") as f:
+    with _open_csv_for_write(cell_map_path) as f:
         writer = csv.writer(f)
         writer.writerow(["borehole_id", "sample_code", "field",
                          "source_file", "sheet", "cell"])
@@ -1687,17 +1722,19 @@ def build_report_text(conn, files, skipped, include):
     return "\n".join(L)
 
 
-def run(base_dir=None, include=None, out_dir=None):
-    """Run the full build; returns (report_text, db_path)."""
+def run(base_dir=None, include=None, out_dir=None, write_db=False):
+    """Run the full build; returns (report_text, path of the main output: the .db
+    when `write_db`, else the CSV)."""
     base_dir = _norm(base_dir or get_base_dir())
     out_dir = _norm(out_dir or default_out_dir())
-    conn, files, skipped, include = build(base_dir, include, out_dir)
+    conn, files, skipped, include = build(base_dir, include, out_dir, write_db)
     try:
         text = build_report_text(conn, files, skipped, include)
     finally:
         conn.close()
-    text += "\n\nWrote %s, %s, %s in:\n%s" % (OUT_DB, OUT_SCHEMA, OUT_CSV, out_dir)
-    return text, os.path.join(out_dir, OUT_DB)
+    names = [OUT_CSV, OUT_CELLMAP] + ([OUT_DB, OUT_SCHEMA] if write_db else [])
+    text += "\n\nWrote %s in:\n%s" % (", ".join(names), out_dir)
+    return text, os.path.join(out_dir, OUT_DB if write_db else OUT_CSV)
 
 
 # ----------------------------------------------------------------------------
@@ -2075,8 +2112,8 @@ def _bl_csv_row(r):
     ]
 
 
-def build_boring_log(base_dir=None, out_dir=None):
-    """Extract the boring logs into their own CSV + SQLite file.
+def build_boring_log(base_dir=None, out_dir=None, write_db=False):
+    """Extract the boring logs into their own CSV (+ SQLite file with `write_db`).
 
     Returns (report_text, csv_path).  Touches neither soil_investigation.db nor
     any other product of build().
@@ -2089,7 +2126,7 @@ def build_boring_log(base_dir=None, out_dir=None):
     rows = order_boring_log(rows)
 
     csv_path = os.path.join(out_dir, OUT_BL_CSV)
-    with open(csv_path, "w", newline="", encoding="utf-8") as f:
+    with _open_csv_for_write(csv_path) as f:
         writer = csv.writer(f)
         writer.writerow(BL_COLUMNS)
         prev = None
@@ -2100,9 +2137,7 @@ def build_boring_log(base_dir=None, out_dir=None):
             prev = r["bh"]
 
     db_path = os.path.join(out_dir, OUT_BL_DB)
-    if os.path.exists(db_path):
-        os.remove(db_path)
-    conn = sqlite3.connect(db_path)
+    conn = _connect(db_path, write_db)
     try:
         conn.executescript(BL_SCHEMA_SQL)
         for bh in sorted({r["bh"] for r in rows}):
@@ -2130,7 +2165,8 @@ def build_boring_log(base_dir=None, out_dir=None):
         text = boring_log_report_text(conn, files, notes)
     finally:
         conn.close()
-    text += "\n\nWrote %s and %s in:\n%s" % (OUT_BL_CSV, OUT_BL_DB, out_dir)
+    text += "\n\nWrote %s in:\n%s" % (
+        " and ".join([OUT_BL_CSV] + ([OUT_BL_DB] if write_db else [])), out_dir)
     _excel_quit()
     return text, csv_path
 
@@ -2336,11 +2372,18 @@ def _merged_csv_row(m):
     ]
 
 
-def build_merged(base_dir=None, out_dir=None):
-    """Build the GSA + boring-log merge into its own database + CSV."""
+def build_merged(base_dir=None, out_dir=None, write_db=False, merged_dir=None):
+    """Build the GSA + boring-log merge: the summary CSV into `merged_dir` (default
+    the exe's folder) and, with `write_db`, its own database into `out_dir`.
+
+    Returns (report_text, path of the summary CSV).
+    """
     base_dir = _norm(base_dir or get_base_dir())
     out_dir = _norm(out_dir or default_out_dir())
-    os.makedirs(out_dir, exist_ok=True)
+    merged_dir = _norm(merged_dir or default_merged_dir())
+    if write_db:
+        os.makedirs(out_dir, exist_ok=True)
+    os.makedirs(merged_dir, exist_ok=True)
 
     gsa_files = [f for f in discover(base_dir) if f["test"] == "GSA"]
     bl_files = discover_boring_logs(base_dir)
@@ -2431,9 +2474,7 @@ def build_merged(base_dir=None, out_dir=None):
                                norm_sample(m["code"])[0], norm_sample(m["code"])[1]))
 
     db_path = os.path.join(out_dir, OUT_MERGED_DB)
-    if os.path.exists(db_path):
-        os.remove(db_path)
-    conn = sqlite3.connect(db_path)
+    conn = _connect(db_path, write_db)
     try:
         conn.executescript(MERGED_SCHEMA_SQL)
         for bh in sorted({m["bh"] for m in merged}):
@@ -2471,16 +2512,18 @@ def build_merged(base_dir=None, out_dir=None):
     finally:
         conn.close()
 
-    csv_path = os.path.join(out_dir, OUT_MERGED_CSV)
-    with open(csv_path, "w", newline="", encoding="utf-8") as f:
+    csv_path = os.path.join(merged_dir, OUT_MERGED_CSV)
+    with _open_csv_for_write(csv_path) as f:
         writer = csv.writer(f)
         writer.writerow(MERGED_COLUMNS)
         for m in merged:
             writer.writerow(_merged_csv_row(m))
 
-    text += "\n\nWrote %s and %s in:\n%s" % (OUT_MERGED_DB, OUT_MERGED_CSV, out_dir)
+    text += "\n\nWrote %s in:\n%s" % (OUT_MERGED_CSV, merged_dir)
+    if write_db:
+        text += "\nWrote %s in:\n%s" % (OUT_MERGED_DB, out_dir)
     _excel_quit()
-    return text, db_path
+    return text, csv_path
 
 
 def merged_report_text(conn, gsa_files, bl_files, notes=None):
@@ -2562,11 +2605,9 @@ def merged_report_text(conn, gsa_files, bl_files, notes=None):
     return "\n".join(L)
 
 
-def run_merged(base_dir=None, out_dir=None):
-    """Run the merged build; returns (report_text, db_path)."""
-    base_dir = _norm(base_dir or get_base_dir())
-    out_dir = _norm(out_dir or default_out_dir())
-    return build_merged(base_dir, out_dir)
+def run_merged(base_dir=None, out_dir=None, write_db=False, merged_dir=None):
+    """Run the merged build; returns (report_text, summary CSV path)."""
+    return build_merged(base_dir, out_dir, write_db=write_db, merged_dir=merged_dir)
 
 
 # ----------------------------------------------------------------------------

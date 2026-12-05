@@ -1,8 +1,9 @@
 # SoilDBBuilder
 
 Windows desktop tool that reads the soil-investigation Excel templates (NMC, LLPL,
-GSA and boring logs) and consolidates them into SQLite databases and CSVs, exports
-the workbooks to PDF, and writes edited CSV values back into the GSA workbooks.
+GSA, UCT rock and boring logs) and consolidates them into CSVs (and optionally
+SQLite databases), exports the workbooks to PDF and merges them per borehole, and
+writes edited CSV values back into the GSA workbooks.
 
 What the app does, its rules and its outputs are documented in
 [`DATABASE_README.md`](DATABASE_README.md).
@@ -13,7 +14,7 @@ What the app does, its rules and its outputs are documented in
 |------|---------|
 | `app.py` | Entry point: the Tkinter window, or headless with `--cli` |
 | `build_database.py` | The engine: discovery, parsing, merging, database build, PDF export, CSV → GSA import |
-| `verify_db.py` | Sanity-check queries against a built `soil_investigation.db` |
+| `verify_db.py` | Sanity-check queries against a built `soil_investigation.db` (needs _Also write .db files_ / `--db`) |
 | `SoilDBBuilder.spec` | PyInstaller recipe for `SoilDBBuilder.exe` |
 | `requirements.txt` | Python packages for running and compiling |
 
@@ -37,7 +38,9 @@ python app.py --cli --out "D:\results"
 ```
 
 All CLI options are listed in `DATABASE_README.md`. When run from source, the
-search folder defaults to this folder and output goes to `Soil Data\` here.
+search folder defaults to this folder, output goes to `Soil Data\` here, and the
+merged results (`BH-X.pdf`, the summary CSV) to this folder itself; all of them are
+git-ignored.
 
 ## Compile the .exe
 

@@ -10,14 +10,15 @@ extracted from the lab Excel worksheets, keyed and ordered by depth.
 |------|---------|
 | `SoilDBBuilder.exe` | **Standalone Windows app** — double-click to build. |
 | `app.py` | GUI entry point (source of the exe; also `--cli` mode). |
-| `soil_investigation.db` | The relational database (SQLite 3) — written to the output folder. |
-| `schema.sql` | The DDL — tables, indexes and the depth-ordered view (output folder). |
+| `soil_investigation.db` | The relational database (SQLite 3) — output folder, **only with _Also write .db files_** (off by default). |
+| `schema.sql` | The DDL — tables, indexes and the depth-ordered view (output folder, with the `.db`). |
 | `soil_samples_by_depth.csv` | Flat export of the results, ordered by depth (output folder). |
 | `cell_map.csv` | field → source file / sheet / cell map, persisted for the CSV→GSA import (output folder). |
 | `boring_log_samples.csv` | **Separate product** — every SS / CS / UDS sample from the boring logs with its SPT N-values, USCS / consistency / description and interval; blank buffer row between boreholes. |
-| `boring_log.db` | **Separate product** — SQLite database of the boring-log samples (`boreholes` → `boring_log_samples`, view `v_boring_log`). |
-| `merged_soil_investigation.db` | **Separate product** — GSA merged with the boring logs: GSA index values **plus** N-values, coring recovery/RQD, UDS values and the SPT test depth (`v_merged`). |
-| `merged_samples_by_depth.csv` | Flat export of the merged build, ordered by depth. |
+| `boring_log.db` | **Separate product** — SQLite database of the boring-log samples (`boreholes` → `boring_log_samples`, view `v_boring_log`). Only with _Also write .db files_. |
+| `merged_soil_investigation.db` | **Separate product** — GSA merged with the boring logs: GSA index values **plus** N-values, coring recovery/RQD, UDS values and the SPT test depth (`v_merged`). Only with _Also write .db files_. |
+| `Summary of Field and Laboratory Test Results.csv` | Flat export of the merged build (GSA + boring log), ordered by depth — written to the **merged folder** (next to the exe), not the output folder. Formerly `merged_samples_by_depth.csv`. |
+| `BH-X.pdf` | Each borehole's merged PDF (boring log, GSA, UCT by default) — **merged folder**. |
 | `build_database.py` | The engine: discovery + parsing + merge + build + import + boring-log extraction + merged build. |
 | `verify_db.py` | Quick sanity-check queries. |
 
@@ -27,18 +28,33 @@ Double-click **`SoilDBBuilder.exe`**. The window has a shared header, **one tab 
 job**, and a shared log pane:
 
 ```
-  Search folder  [ ................................ ] [Browse…]      ┐ shared
-  Output folder  [ ................................ ] [Browse…]      ┘ by all
+  Search folder  [ ......................... ] [Browse…]                        ┐
+  Output folder  [ ......................... ] [Browse…]  [ ] Also write .db files │ shared
+  Merged folder  [ ......................... ] [Browse…]                        ┘ by all
   ┌────────────┬──────────────┬──────────────┬───────────────────┐
   │ Database   │ Export PDF   │ Boring Log   │ Import → GSA      │
   └────────────┴──────────────┴──────────────┴───────────────────┘
   log pane  (full width; scrolls sideways so wide tables keep their columns)
-  Ready                                          [ Open Output Folder ]
+  Ready                         [ Open Merged Folder ] [ Open Output Folder ]
 ```
 
-- **Search folder** / **Output folder** — shared by all four tabs, so an inactive
-  tab can never be hiding a stale path. Output defaults to `<exe folder>/Soil Data`
-  and is created automatically.
+- **Search folder** / **Output folder** / **Merged folder** — shared by all four
+  tabs, so an inactive tab can never be hiding a stale path.
+  - **Search** defaults to the exe's folder; it is searched **with one level of
+    subfolders**, so the workbooks can sit in e.g. `Boring Logs\` next to the exe.
+  - **Output** (default `<exe folder>\Soil Data`) gets the working files: one PDF
+    per workbook, `soil_samples_by_depth.csv`, `cell_map.csv`,
+    `boring_log_samples.csv`, and the `.db` files when asked for.
+  - **Merged** (default: the exe's own folder, i.e. just outside the borehole
+    folders) gets the merged results: each borehole's `BH-X.pdf` and
+    `Summary of Field and Laboratory Test Results.csv`.
+
+  Folders are created when first written to.
+- **Also write .db files** — off by default. When off, no SQLite files
+  (`soil_investigation.db`, `schema.sql`, `boring_log.db`,
+  `merged_soil_investigation.db`) are written; every CSV and report is the same
+  either way. An old `.db` already in the output folder is left as it is. On the
+  command line: `--db`.
 - **Database** — the `NMC` / `LLPL` / `GSA` include checkboxes (all on by default)
   plus **Build Database**.
 - **Export PDF** — **Export PDF…**, which finds the workbooks first and then asks
@@ -54,10 +70,17 @@ something the PDF export honours. The log pane sits outside the tabs on purpose:
 a report survives a tab switch, and the import tab's **live filter** keeps
 re-rendering the same report in place (no re-run).
 
-It searches the search folder **and one level of subfolders**, then writes
-`soil_investigation.db`, `schema.sql`, `soil_samples_by_depth.csv` and `cell_map.csv`
-(and any exported PDFs) into the **output folder**. Drop the exe next to (or one
-folder above) your Excel files and run it.
+Drop the exe in the project folder, next to (or one folder above) your Excel
+files, and run it:
+
+```
+D:\Project\
+  SoilDBBuilder.exe
+  Boring Logs\                 <- the workbooks (searched)
+  BH-01.pdf, BH-02.pdf, ...    <- merged folder: one merged PDF per borehole
+  Summary of Field and Laboratory Test Results.csv
+  Soil Data\                   <- output folder: individual PDFs, working CSVs, (.db)
+```
 
 Headless run (also honours the include and output options):
 
@@ -65,21 +88,25 @@ Headless run (also honours the include and output options):
 SoilDBBuilder.exe --cli                          # build all tests -> .\Soil Data
 SoilDBBuilder.exe --cli --include NMC,GSA        # build only NMC + GSA
 SoilDBBuilder.exe --cli --out "D:\results"       # custom output folder
+SoilDBBuilder.exe --cli --merged-out "D:\final"  # custom merged folder (BH-X.pdf, summary CSV)
+SoilDBBuilder.exe --cli --db                     # also write the SQLite .db files
 SoilDBBuilder.exe --cli --export-pdf             # export PDFs only (no build)
 SoilDBBuilder.exe --cli --export-pdf --boreholes BH-01,BH-07   # only these boreholes
 SoilDBBuilder.exe --cli --export-pdf --merge-include gsa,uct   # merged PDFs hold GSA + UCT only
+SoilDBBuilder.exe --cli --export-pdf --merge-include uct,boring,gsa   # ... in this order
 SoilDBBuilder.exe --cli --export-pdf --no-merge-pdf            # individual PDFs only
 SoilDBBuilder.exe --cli --apply-csv              # push edited CSV back into GSA workbooks
 SoilDBBuilder.exe --cli --apply-csv --dry-run    # preview only (writes nothing)
 SoilDBBuilder.exe --cli --apply-csv --show all   # list every cell, not just changes
 SoilDBBuilder.exe --cli --boring-log             # extract the boring-log SPT N-values only
-SoilDBBuilder.exe --cli --merge-gsa              # merge GSA + boring logs (merged_*.db / .csv)
+SoilDBBuilder.exe --cli --merge-gsa              # merge GSA + boring logs (summary CSV)
 ```
 
 ## PDF export
 
-The **Export PDF** button (or `--export-pdf`) converts workbooks to PDF **into the
-output folder**, using the locally installed Microsoft Excel:
+The **Export PDF** button (or `--export-pdf`) converts each workbook to its own PDF
+**in the output folder**, using the locally installed Microsoft Excel (the merged
+`BH-X.pdf` files go to the merged folder, see below):
 
 - `BH-X - Boring Log.xlsx` → **all sheets** are exported
   (e.g. `BH-01 - Boring Log.pdf`)
@@ -114,14 +141,21 @@ borehole it found, with the files each one has:
   [Select all] [Select none]                        11 of 12 selected
 
   [x] Merge each borehole's PDFs into BH-X.pdf
-      Include in the merged PDF:  [x] Boring log  [x] GSA  [x] UCT rock
+      Contents of BH-X.pdf, first to last:
+        [x] 1. Boring log   [▲] [▼]
+        [x] 2. GSA          [▲] [▼]
+        [x] 3. UCT rock     [▲] [▼]
+        [Default order]
                                                   [Export]  [Cancel]
 ```
 
 - Untick the boreholes you don't want; only their workbooks are opened in Excel.
   If the same BH id is in two folders, each gets its own row, named with its
   folder (`BH-01  (ProjB)`).
-- **Include in the merged PDF** picks which file types go into `BH-X.pdf`. Every
+- **Contents of BH-X.pdf** picks which file types go into `BH-X.pdf` (the ticks)
+  and in which order (the arrows). The default order is **Boring Log → GSA →
+  UCT**; **Default order** puts it back. Within a type, GSA files go by number
+  (GSA1, GSA2, …) and UCT files by sample number (cs-9 before cs-10). Every
   selected workbook is still exported to its own PDF either way; the ticks only
   decide what is combined. Untick **Merge…** to skip merging altogether.
 - **Cancel** (or Esc) exports nothing and forgets the ticks you changed. After an
@@ -131,15 +165,16 @@ borehole it found, with the files each one has:
 
 On the command line the same choices are `--boreholes` (comma-separated BH ids,
 `BH-7` and `BH-07` both work; unknown ids are listed as `not found`) and
-`--merge-include` (any of `boring`, `gsa`, `uct`; default all three). The report header
-shows what was chosen:
+`--merge-include` (any of `boring`, `gsa`, `uct`, in the order they should appear;
+default `boring,gsa,uct`). The report header shows what was chosen:
 
 ```
 === PDF export ===
-  search:    D:\Project\Lab
-  output:    D:\Project\Lab\Soil Data
+  search:    D:\Project
+  output:    D:\Project\Soil Data
   boreholes: BH-01, BH-02, BH-05  (3 of 12)
-  merge:     GSA into BH-X.pdf
+  merge:     GSA + UCT rock into BH-X.pdf
+  merged to: D:\Project
 ```
 
 ### When an export fails
@@ -167,10 +202,11 @@ A `FAILED` line shows Excel's own message. Two causes get special handling:
 ### Merging per borehole
 
 After exporting, the PDFs belonging to the **same borehole** (same folder **and**
-same BH id) are combined into one file, `BH-X.pdf`, **boring log first, then
-GSA1, GSA2, … in numeric order, then the UCT rock tests by sample number**
-(cs-9 before cs-10) — or only the types ticked under **Include in the merged
-PDF**:
+same BH id) are combined into one file, `BH-X.pdf`, in the **merged folder** (by
+default the exe's folder, just outside the borehole folders). By default it holds
+the **boring log first, then GSA1, GSA2, … in numeric order, then the UCT rock
+tests by sample number** (cs-9 before cs-10); the export window can leave types
+out or change their order:
 
 ```
 exported  BH-1 - BORING LOG.xlsx       (all sheets)        -> BH-1 - BORING LOG.pdf       (3 pages)
@@ -181,7 +217,7 @@ BH-02: 1 PDF - nothing to merge
 BH-03: no PDF of the chosen types - nothing to merge
 ```
 
-- The **individual PDFs are kept** alongside the merged one, so you still have the
+- The **individual PDFs are kept** in the output folder, so you still have the
   GSA `GRAPH` sheet and each UCT `graph` sheet on its own.
 - A borehole with only **one** PDF of the chosen types has nothing to merge, so
   no `BH-X.pdf` is written for it (e.g. with only **GSA** ticked, a borehole with a
@@ -210,7 +246,7 @@ with the same file names (originals are never touched).
 | Choice | Reads | Use when |
 |---|---|---|
 | *plain build* (default) | `soil_samples_by_depth.csv` | pushing the NMC / LLPL lab values into GSA — this is the one that actually **changes** GSA, because it merges workbooks whose values GSA may not hold |
-| *merged build* | `merged_samples_by_depth.csv` | pushing **edits you made in the merged file**. Its `nmc_pct` / `ll` / `pl` / `pi` / `uscs` / `description` come *from* GSA, so an unedited merged CSV writes nothing — it is only useful once you change something |
+| *merged build* | `Summary of Field and Laboratory Test Results.csv` (merged folder) | pushing **edits you made in the merged file**. Its `nmc_pct` / `ll` / `pl` / `pi` / `uscs` / `description` come *from* GSA, so an unedited merged CSV writes nothing — it is only useful once you change something |
 
 Both files carry every writable column, so neither needs converting; the import
 matches samples by `borehole_id` + `sample_code` and ignores any row that has no
@@ -220,8 +256,9 @@ either file.
 
 Workflow:
 
-1. **Build Database** (or **Merge Boring Log with GSA**) → produces the CSV (and
-   `cell_map.csv`) in the output folder.
+1. **Build Database** → produces `soil_samples_by_depth.csv` and `cell_map.csv` in
+   the output folder (or **Merge Boring Log with GSA** → the summary CSV in the
+   merged folder).
 2. Edit the CSV. The writable columns are:
 
    | CSV column | GSA `GRAPH` cell |
@@ -282,7 +319,7 @@ a comma-separated list, e.g. `--show changed,cleared`.
 
 **`Extract Boring Log N-Values`** (or `--cli --boring-log`) is a **separate product**.
 It reads only `BH-X - Boring Log.xlsx` workbooks and writes its own
-`boring_log_samples.csv` + `boring_log.db`. It is never merged with the
+`boring_log_samples.csv` (+ `boring_log.db` with _Also write .db files_). It is never merged with the
 NMC / LLPL / GSA database, so nothing here can conflict with a lab value.
 
 A boring log keeps its machine-readable data in **three hidden blocks that share
@@ -357,7 +394,8 @@ FROM v_boring_log WHERE borehole_id = 'BH-01' AND n_raw IS NOT NULL;
 ## Merged build: GSA + boring log
 
 **`Merge Boring Log with GSA`** (or `--cli --merge-gsa`) is a third, separate product:
-`merged_soil_investigation.db` + `merged_samples_by_depth.csv`. It reads the **GSA
+`Summary of Field and Laboratory Test Results.csv` in the merged folder (+ `merged_soil_investigation.db` in the output folder
+with _Also write .db files_). It reads the **GSA
 workbooks and the boring logs, and nothing else** — no NMC / LLPL workbooks.
 
 | Field group | Source |
@@ -418,8 +456,8 @@ main_classification, recovery_pct, rqd_pct,
 notes
 ```
 
-29 columns, and **`merged_samples_by_depth.csv` and `SELECT * FROM v_merged` are in
-exactly this order**.
+29 columns, and **the summary CSV and `SELECT * FROM v_merged` are in exactly this
+order**.
 
 So the SPT block (`test_depth`, `n_raw`, `n_corrected`, `consistency`) sits together
 near the top, and `USCS` + `description` follow `pi`. `recovery_pct` / `rqd_pct` /

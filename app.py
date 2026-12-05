@@ -1,18 +1,21 @@
 #!/usr/bin/env python3
 """Minimal GUI / entry point for the soil-investigation database builder.
 
-Run normally       -> a window with a shared Search/Output folder header, one tab
-                       per job (Database · Export PDF · Boring Log · Import → GSA),
-                       and a shared log pane + status bar.
+Run normally       -> a window with a shared Search / Output / Merged folder
+                       header, one tab per job (Database · Export PDF · Boring Log ·
+                       Import → GSA), and a shared log pane + status bar.
 Run with --cli     -> builds headlessly and writes a report file (for automation).
-                       optional: --include NMC,LLPL,GSA  and  --out <folder>
+                       optional: --include NMC,LLPL,GSA, --out <folder>,
+                       --merged-out <folder> and --db (also write the SQLite .db
+                       files; off by default, the CSVs are always written)
 Run --cli --export-pdf -> exports boring-log (all sheets), GSA (GRAPH sheet only)
-                       and UCT rock (graph sheet only) workbooks to PDF instead of
-                       building, then merges each borehole's PDFs into 'BH-X.pdf'
-                       (boring log, GSA, UCT). Pass --no-merge-pdf to keep only the
-                       individual PDFs, --boreholes BH-01,BH-07 to export only those
-                       boreholes, and --merge-include boring,gsa,uct to choose what
-                       the merged PDFs hold.
+                       and UCT rock (graph sheet only) workbooks to PDF in the output
+                       folder instead of building, then merges each borehole's PDFs
+                       into 'BH-X.pdf' in the merged folder. Pass --no-merge-pdf to
+                       keep only the individual PDFs, --boreholes BH-01,BH-07 to
+                       export only those boreholes, and --merge-include
+                       boring,gsa,uct to choose what the merged PDFs hold, in that
+                       order (the default order).
                        (In the GUI, Export PDF... asks for the same choices.)
 Run --cli --apply-csv  -> pushes the edited CSV back into the GSA workbooks
                        (optional: --dry-run, --csv <path>, --out <folder>).
@@ -21,15 +24,18 @@ In the GUI the **Boring Log** tab has two independent actions:
 * **Extract Boring Log N-Values** — reads only `BH-X - Boring Log.xlsx` and writes
   `boring_log_samples.csv` + `boring_log.db`.
 * **Merge Boring Log with GSA** — merges the GSA workbooks with the boring logs and
-  writes `merged_soil_investigation.db` + `merged_samples_by_depth.csv`.
+  writes `Summary of Field and Laboratory Test Results.csv` to the merged folder
+  (+ `merged_soil_investigation.db` to the output folder with --db).
 
 Run --cli --boring-log -> extracts the SPT N-values from 'BH-X - Boring Log.xlsx'
                        into boring_log_samples.csv + boring_log.db (separate
                        from the NMC/LLPL/GSA database).
 Run --cli --merge-gsa  -> merges the GSA workbooks with the boring logs into
-                       merged_soil_investigation.db + merged_samples_by_depth.csv.
+                       'Summary of Field and Laboratory Test Results.csv'.
 
-Outputs are written to the output folder (default '<exe folder>/Soil Data').
+Outputs are written to the output folder (default '<exe folder>/Soil Data'), except
+the merged results - the 'BH-X.pdf' files and the summary CSV - which go to the
+merged folder (default: the exe's own folder, next to the borehole folders).
 """
 
 import os
@@ -52,11 +58,11 @@ def _parse_include(argv):
     return list(bd.EXTRACTED_TESTS)
 
 
-def _parse_out(argv):
+def _parse_out(argv, flag="--out"):
     for i, a in enumerate(argv):
-        if a == "--out" and i + 1 < len(argv):
+        if a == flag and i + 1 < len(argv):
             return argv[i + 1]
-        if a.startswith("--out="):
+        if a.startswith(flag + "="):
             return a.split("=", 1)[1]
     return None
 
@@ -96,12 +102,15 @@ def _cli():
     args = sys.argv[1:]
     base = bd.get_base_dir()
     out_dir = _parse_out(args) or bd.default_out_dir()
+    merged_dir = _parse_out(args, "--merged-out") or bd.default_merged_dir()
+    write_db = "--db" in args
     if "--boring-log" in args:
-        text, _csv = bd.build_boring_log(out_dir=out_dir)
+        text, _csv = bd.build_boring_log(out_dir=out_dir, write_db=write_db)
         report_path = os.path.join(base, "soil_db_boring_log_report.txt")
         db_path = None
     elif "--merge-gsa" in args:
-        text, db_path = bd.build_merged(out_dir=out_dir)
+        text, db_path = bd.build_merged(out_dir=out_dir, write_db=write_db,
+                                        merged_dir=merged_dir)
         report_path = os.path.join(base, "soil_db_merged_report.txt")
     elif "--apply-csv" in args:
         text = bd.apply_csv_to_gsa(out_dir=out_dir, csv_path=_parse_csv(args),
@@ -112,12 +121,13 @@ def _cli():
     elif "--export-pdf" in args:
         text = bd.export_pdf(out_dir=out_dir, merge="--no-merge-pdf" not in args,
                              boreholes=_parse_list(args, "--boreholes"),
-                             merge_kinds=_parse_list(args, "--merge-include"))
+                             merge_kinds=_parse_list(args, "--merge-include"),
+                             merged_dir=merged_dir)
         report_path = os.path.join(base, "soil_db_pdf_report.txt")
         db_path = None
     else:
         include = _parse_include(args)
-        text, db_path = bd.run(include=include, out_dir=out_dir)
+        text, db_path = bd.run(include=include, out_dir=out_dir, write_db=write_db)
         report_path = os.path.join(base, "soil_db_build_report.txt")
     with open(report_path, "w", encoding="utf-8") as f:
         f.write(text)
@@ -139,13 +149,14 @@ def _gui():
         """Modal dialog shown after the PDF export has found its workbooks: which
         boreholes to export, and what the merged 'BH-X.pdf' files contain.
 
-        After it closes, `result` is (keys, merge, kinds) - the (folder, BH) keys
-        to export, whether to merge, and the file types to merge - or None if the
-        user cancelled.
+        After it closes, `result` is (keys, merge, kinds, order) - the (folder, BH)
+        keys to export, whether to merge, the file types to merge in merge order,
+        and the order of all types (ticked or not) to offer next time - or None if
+        the user cancelled.
         """
         MAX_ROWS = 10                   # rows shown before the list scrolls
 
-        def __init__(self, parent, base_dir, groups, unselected, merge, kinds):
+        def __init__(self, parent, base_dir, groups, unselected, merge, kinds, order):
             self.result = None
             d = self.win = tk.Toplevel(parent)
             d.title("Export PDF")
@@ -216,23 +227,37 @@ def _gui():
             ttk.Checkbutton(body, text="Merge each borehole's PDFs into BH-X.pdf",
                             variable=self.merge_var,
                             command=self.refresh).pack(anchor="w")
-            kinds_row = ttk.Frame(body)
-            kinds_row.pack(anchor="w", padx=(22, 0), pady=(4, 0))
-            ttk.Label(kinds_row, text="Include in the merged PDF:").pack(side="left")
-            self.kind_vars, self.kind_btns = {}, []
-            for k in bd.PDF_KINDS:
-                name = bd.PDF_KIND_NAMES[k]
+            ttk.Label(body, text="Contents of BH-X.pdf, first to last:"
+                      ).pack(anchor="w", padx=(22, 0), pady=(4, 2))
+            # one row per type: tick to include, arrows to change the order
+            self.order = [k for k in order if k in bd.PDF_KINDS]
+            self.order += [k for k in bd.PDF_KINDS if k not in self.order]
+            self.order_box = ttk.Frame(body)
+            self.order_box.pack(anchor="w", padx=(22, 0))
+            self.kind_vars, self.kind_rows = {}, {}
+            for k in self.order:
+                r = ttk.Frame(self.order_box)
                 v = tk.BooleanVar(value=k in kinds)
+                cb = ttk.Checkbutton(r, variable=v, width=14, command=self.refresh)
+                up = ttk.Button(r, text="\u25b2", width=3,
+                                command=lambda k=k: self.move(k, -1))
+                down = ttk.Button(r, text="\u25bc", width=3,
+                                  command=lambda k=k: self.move(k, +1))
+                cb.pack(side="left")
+                up.pack(side="left")
+                down.pack(side="left", padx=(2, 0))
                 self.kind_vars[k] = v
-                b = ttk.Checkbutton(kinds_row, text=name[:1].upper() + name[1:],
-                                    variable=v, command=self.refresh)
-                b.pack(side="left", padx=(8, 0))
-                self.kind_btns.append(b)
+                self.kind_rows[k] = (r, cb, up, down)
+            self.default_btn = ttk.Button(body, text="Default order",
+                                          command=self.default_order)
+            self.default_btn.pack(anchor="w", padx=(22, 0), pady=(4, 0))
             ttk.Label(body, foreground="#555", wraplength=560, justify="left",
-                      text="Each selected borehole still gets its own PDF per workbook; "
-                           "the merged file holds the ticked types in this order: "
-                           "boring log, GSA1, GSA2, ..., UCT by sample number."
+                      text="Each selected borehole still gets its own PDF per workbook in "
+                           "the output folder. BH-X.pdf goes to the merged folder and "
+                           "holds the ticked types in the order above: GSA files by "
+                           "number, UCT files by sample number."
                       ).pack(anchor="w", pady=(6, 0))
+            self._layout_order()
 
             # --- buttons ------------------------------------------------------
             ttk.Separator(body, orient="horizontal").pack(fill="x", pady=10)
@@ -254,12 +279,45 @@ def _gui():
             self.ok_btn.focus_set()
             parent.wait_window(d)
 
+        def _layout_order(self):
+            """Show the type rows in the current order, numbered, with the arrows
+            that cannot move a row any further greyed out."""
+            for r, *_ in self.kind_rows.values():
+                r.pack_forget()
+            last = len(self.order) - 1
+            for i, k in enumerate(self.order):
+                r, cb, up, down = self.kind_rows[k]
+                name = bd.PDF_KIND_NAMES[k]
+                cb.config(text="%d. %s" % (i + 1, name[:1].upper() + name[1:]))
+                r.pack(anchor="w", pady=1)
+                up.state(["disabled"] if i == 0 else ["!disabled"])
+                down.state(["disabled"] if i == last else ["!disabled"])
+            if hasattr(self, "ok_btn"):      # not yet while the window is built
+                self.refresh()
+
+        def move(self, kind, step):
+            i = self.order.index(kind)
+            j = i + step
+            if 0 <= j < len(self.order):
+                self.order[i], self.order[j] = self.order[j], self.order[i]
+                self._layout_order()
+
+        def default_order(self):
+            self.order = list(bd.PDF_KINDS)
+            self._layout_order()
+
         def refresh(self):
-            """Update the count, the merge-type boxes and whether Export is allowed."""
+            """Update the count, the merge-type rows and whether Export is allowed."""
             n = sum(v.get() for v in self.vars.values())
             merge = self.merge_var.get()
-            for b in self.kind_btns:
-                b.state(["!disabled"] if merge else ["disabled"])
+            last = len(self.order) - 1
+            for i, k in enumerate(self.order):
+                _r, cb, up, down = self.kind_rows[k]
+                cb.state(["!disabled"] if merge else ["disabled"])
+                up.state(["!disabled"] if merge and i > 0 else ["disabled"])
+                down.state(["!disabled"] if merge and i < last else ["disabled"])
+            self.default_btn.state(
+                ["!disabled"] if merge and self.order != list(bd.PDF_KINDS) else ["disabled"])
             if n == 0:
                 text, ok = "Select at least one borehole", False
             elif merge and not any(v.get() for v in self.kind_vars.values()):
@@ -279,7 +337,8 @@ def _gui():
                 return
             self.result = ([k for k, v in self.vars.items() if v.get()],
                            self.merge_var.get(),
-                           [k for k in bd.PDF_KINDS if self.kind_vars[k].get()])
+                           [k for k in self.order if self.kind_vars[k].get()],
+                           list(self.order))
             self._close()
 
         def cancel(self):
@@ -296,35 +355,45 @@ def _gui():
         def __init__(self, root):
             self.root = root
             root.title("Soil Investigation \u2014 Excel Tools")
-            root.geometry("900x660")
-            root.minsize(820, 560)
+            root.geometry("900x690")
+            root.minsize(820, 590)
 
             # ------------------------------------------------------------------
-            # Shared header: the two folders every job reads from / writes to.
+            # Shared header: the folders every job reads from / writes to.
             # Kept outside the tabs on purpose - one place to set them, so an
             # inactive tab can never be hiding a stale folder.
+            #   Search  - where the workbooks are (and one level of subfolders)
+            #   Output  - working files: individual PDFs, CSVs, optional .db
+            #   Merged  - the merged results: BH-X.pdf and the summary CSV,
+            #             by default next to the exe, outside the borehole folders
             # ------------------------------------------------------------------
             top = ttk.Frame(root, padding=(12, 10, 12, 2))
             top.pack(fill="x")
             ttk.Label(top, text="Soil Investigation \u2014 Excel Tools",
                       font=("Segoe UI", 11, "bold")).pack(anchor="w")
 
-            dirframe = ttk.Frame(top)
-            dirframe.pack(fill="x", pady=(6, 0))
-            ttk.Label(dirframe, text="Search folder:").pack(side="left")
+            folders = ttk.Frame(top)
+            folders.pack(fill="x", pady=(6, 0))
+            folders.columnconfigure(1, weight=1)
             self.dir_var = tk.StringVar(value=bd.get_base_dir())
-            ttk.Entry(dirframe, textvariable=self.dir_var).pack(
-                side="left", fill="x", expand=True, padx=6)
-            ttk.Button(dirframe, text="Browse\u2026", command=self.on_browse).pack(side="left")
-
-            outframe = ttk.Frame(top)
-            outframe.pack(fill="x", pady=(6, 0))
-            ttk.Label(outframe, text="Output folder:").pack(side="left")
             self.out_var = tk.StringVar(value=bd.default_out_dir())
-            ttk.Entry(outframe, textvariable=self.out_var).pack(
-                side="left", fill="x", expand=True, padx=6)
-            ttk.Button(outframe, text="Browse\u2026",
-                       command=self.on_browse_out).pack(side="left")
+            self.merged_var = tk.StringVar(value=bd.default_merged_dir())
+            for r, (label, var) in enumerate((("Search folder:", self.dir_var),
+                                              ("Output folder:", self.out_var),
+                                              ("Merged folder:", self.merged_var))):
+                ttk.Label(folders, text=label).grid(row=r, column=0, sticky="w",
+                                                    pady=(0 if r == 0 else 6, 0))
+                ttk.Entry(folders, textvariable=var).grid(
+                    row=r, column=1, sticky="ew", padx=6, pady=(0 if r == 0 else 6, 0))
+                ttk.Button(folders, text="Browse\u2026",
+                           command=lambda v=var: self.on_browse(v)
+                           ).grid(row=r, column=2, pady=(0 if r == 0 else 6, 0))
+            # The .db files are optional working files of the output folder, so
+            # the switch sits on that row and applies to every build.
+            self.db_var = tk.BooleanVar(value=False)
+            ttk.Checkbutton(folders, text="Also write .db files",
+                            variable=self.db_var).grid(row=1, column=3, sticky="w",
+                                                       padx=(10, 0), pady=(6, 0))
 
             # ------------------------------------------------------------------
             # One tab per job, so an option always sits next to the button it
@@ -336,11 +405,12 @@ def _gui():
 
             # --- Database -----------------------------------------------------
             tab = ttk.Frame(nb, padding=(14, 12))
-            ttk.Label(tab, text="Reads the lab workbooks and writes:",
+            ttk.Label(tab, text="Reads the lab workbooks and writes to the output folder:",
                       foreground="#555").pack(anchor="w")
             ttk.Label(tab,
-                      text="soil_investigation.db  \u00b7  schema.sql  \u00b7  "
-                           "soil_samples_by_depth.csv  \u00b7  cell_map.csv",
+                      text="soil_samples_by_depth.csv  \u00b7  cell_map.csv  "
+                           "(+ soil_investigation.db  \u00b7  schema.sql with "
+                           "'Also write .db files')",
                       foreground="#555").pack(anchor="w", pady=(0, 8))
             tests = ttk.Frame(tab)
             tests.pack(anchor="w", pady=(0, 10))
@@ -356,7 +426,8 @@ def _gui():
 
             # --- Export PDF ---------------------------------------------------
             tab = ttk.Frame(nb, padding=(14, 12))
-            ttk.Label(tab, text="Converts workbooks to PDF into the output folder:",
+            ttk.Label(tab, text="Converts workbooks to PDF, one per workbook, into the "
+                                "output folder:",
                       foreground="#555").pack(anchor="w")
             types_grid = ttk.Frame(tab)     # a grid, so the arrows line up in any font
             types_grid.pack(anchor="w", pady=(4, 0))
@@ -370,18 +441,20 @@ def _gui():
                           foreground="#555").grid(row=r, column=1, sticky="w", padx=(12, 0))
             ttk.Label(tab,
                       text="Each borehole's PDFs (same folder + BH id) can then be merged into "
-                           "'BH-X.pdf' - boring log first, then GSA1, GSA2, ..., then UCT "
-                           "by sample number.",
+                           "'BH-X.pdf' in the merged folder - by default boring log, then "
+                           "GSA1, GSA2, ..., then UCT by sample number.",
                       foreground="#555", wraplength=WRAP,
                       justify="left").pack(anchor="w", pady=(6, 0))
             ttk.Label(tab,
                       text="Export PDF… finds the workbooks first, then asks which "
-                           "boreholes to export and what the merged PDFs contain.",
+                           "boreholes to export and what the merged PDFs contain, in "
+                           "which order.",
                       foreground="#555", wraplength=WRAP,
                       justify="left").pack(anchor="w", pady=(6, 0))
             # the dialog's last choices, offered again next time
             self._pdf_merge = True
             self._pdf_kinds = list(bd.PDF_KINDS)
+            self._pdf_order = list(bd.PDF_KINDS)    # default: boring log, GSA, UCT
             self._pdf_unselected = set()       # (folder, BH) keys left unticked
             self.export_btn = ttk.Button(tab, text="Export PDF…", command=self.on_export)
             self.export_btn.pack(anchor="w", pady=(10, 0))
@@ -395,7 +468,7 @@ def _gui():
                       font=("Segoe UI", 9, "bold")).pack(anchor="w")
             ttk.Label(tab,
                       text="Reads only 'BH-X - Boring Log.xlsx' \u2192 "
-                           "boring_log_samples.csv + boring_log.db",
+                           "boring_log_samples.csv (+ boring_log.db) in the output folder",
                       foreground="#555").pack(anchor="w", pady=(0, 2))
             ttk.Label(tab,
                       text="SPT N raw / corrected \u00b7 SS + CS + UDS \u00b7 "
@@ -410,8 +483,8 @@ def _gui():
             ttk.Label(tab, text="Merge with GSA",
                       font=("Segoe UI", 9, "bold")).pack(anchor="w")
             ttk.Label(tab,
-                      text="GSA (index property table + sieve sheets) + the boring log "
-                           "\u2192 merged_soil_investigation.db + merged_samples_by_depth.csv",
+                      text="GSA + the boring log \u2192 '%s' in the merged folder"
+                           % bd.OUT_MERGED_CSV,
                       foreground="#555", wraplength=WRAP,
                       justify="left").pack(anchor="w", pady=(0, 2))
             ttk.Label(tab,
@@ -442,10 +515,11 @@ def _gui():
             ttk.Radiobutton(csvrow, text="merged build (GSA + boring log)",
                             value="merged", variable=self.csv_src_var).pack(side="left", padx=(8, 0))
             ttk.Label(tab,
-                      text="  soil_samples_by_depth.csv fills GSA blanks from the NMC/LLPL "
-                           "workbooks (real changes);\n  merged_samples_by_depth.csv matches what "
-                           "GSA already holds, so it only writes cells you edited.",
-                      foreground="#555").pack(anchor="w", pady=(0, 8))
+                      text="plain: soil_samples_by_depth.csv fills GSA blanks from the "
+                           "NMC/LLPL workbooks (real changes).\nmerged: the summary CSV in "
+                           "the merged folder matches GSA, so it only writes cells you edited.",
+                      foreground="#555", wraplength=WRAP,
+                      justify="left").pack(anchor="w", padx=(8, 0), pady=(0, 8))
             applyrow = ttk.Frame(tab)
             applyrow.pack(anchor="w", pady=(0, 10))
             self.dry_var = tk.BooleanVar(value=False)
@@ -473,8 +547,11 @@ def _gui():
             self.status = ttk.Label(bar, text="Ready")
             self.status.pack(side="left")
             self.open_btn = ttk.Button(bar, text="Open Output Folder",
-                                       command=self.on_open, state="disabled")
+                                       command=lambda: self.on_open(self.out_var))
             self.open_btn.pack(side="right")
+            ttk.Button(bar, text="Open Merged Folder",
+                       command=lambda: self.on_open(self.merged_var)
+                       ).pack(side="right", padx=(0, 6))
 
             # ------------------------------------------------------------------
             # Shared output: the log stays outside the notebook so a report
@@ -505,17 +582,13 @@ def _gui():
             self.log.see("end")
             self.log.configure(state="disabled")
 
-        def on_browse(self):
-            d = filedialog.askdirectory(
-                initialdir=self.dir_var.get() or bd.get_base_dir())
+        def on_browse(self, var):
+            d = filedialog.askdirectory(initialdir=var.get() or bd.get_base_dir())
             if d:
-                self.dir_var.set(d)
+                var.set(d)
 
-        def on_browse_out(self):
-            d = filedialog.askdirectory(
-                initialdir=self.out_var.get() or bd.get_base_dir())
-            if d:
-                self.out_var.set(d)
+        def _merged_dir(self):
+            return self.merged_var.get() or bd.default_merged_dir()
 
         def on_build(self):
             include = [t for t, v in self.inc_vars.items() if v.get()]
@@ -526,12 +599,13 @@ def _gui():
             self.status.config(text="Building\u2026")
             self.append("Building\u2026\n")
             threading.Thread(target=self._worker,
-                             args=(include, self.out_var.get()), daemon=True).start()
+                             args=(include, self.out_var.get(), self.db_var.get()),
+                             daemon=True).start()
 
-        def _worker(self, include, out_dir):
+        def _worker(self, include, out_dir, write_db):
             try:
                 text, db_path = bd.run(self.dir_var.get(), include=include,
-                                       out_dir=out_dir)
+                                       out_dir=out_dir, write_db=write_db)
                 result = ("ok", text, db_path)
             except Exception:
                 result = ("err", traceback.format_exc(), None)
@@ -548,10 +622,11 @@ def _gui():
                 self.status.config(text="Failed")
             self.build_btn.config(state="normal")
 
-        def on_open(self):
-            d = self.out_var.get() or bd.default_out_dir()
+        def on_open(self, var):
+            d = var.get() or (bd.default_merged_dir() if var is self.merged_var
+                              else bd.default_out_dir())
             if not os.path.isdir(d):
-                self.append("Output folder does not exist yet: %s" % d)
+                self.append("Folder does not exist yet: %s" % d)
                 return
             try:
                 os.startfile(d)
@@ -566,26 +641,28 @@ def _gui():
                 self.append(bd.NO_PDF_TARGETS % base + "\n")
                 return
             dlg = PdfExportDialog(self.root, base, groups, self._pdf_unselected,
-                                  self._pdf_merge, self._pdf_kinds)
+                                  self._pdf_merge, self._pdf_kinds, self._pdf_order)
             if dlg.result is None:
                 self.append("PDF export cancelled.\n")
                 return
-            keys, merge, kinds = dlg.result
+            keys, merge, kinds, order = dlg.result
             found = {g["key"] for g in groups}
             self._pdf_unselected = (self._pdf_unselected - found) | (found - set(keys))
-            self._pdf_merge, self._pdf_kinds = merge, kinds
+            self._pdf_merge, self._pdf_kinds, self._pdf_order = merge, kinds, order
 
             self.export_btn.config(state="disabled")
             self.status.config(text="Exporting\u2026")
             self.append("Exporting PDF\u2026\n")
             threading.Thread(target=self._export_worker,
-                             args=(base, self.out_var.get(), keys, merge, kinds),
+                             args=(base, self.out_var.get(), keys, merge, kinds,
+                                   self._merged_dir()),
                              daemon=True).start()
 
-        def _export_worker(self, base, out_dir, keys, merge, kinds):
+        def _export_worker(self, base, out_dir, keys, merge, kinds, merged_dir):
             try:
                 text = bd.export_pdf(base, out_dir=out_dir, merge=merge,
-                                     boreholes=keys, merge_kinds=kinds)
+                                     boreholes=keys, merge_kinds=kinds,
+                                     merged_dir=merged_dir)
                 result = ("ok", text)
             except Exception:
                 result = ("err", traceback.format_exc())
@@ -604,12 +681,14 @@ def _gui():
             self.status.config(text="Extracting\u2026")
             self.append("Extracting boring-log N-values\u2026\n")
             threading.Thread(target=self._bl_worker,
-                             args=(self.dir_var.get(), self.out_var.get()),
+                             args=(self.dir_var.get(), self.out_var.get(),
+                                   self.db_var.get()),
                              daemon=True).start()
 
-        def _bl_worker(self, base_dir, out_dir):
+        def _bl_worker(self, base_dir, out_dir, write_db):
             try:
-                text, csv_path = bd.build_boring_log(base_dir, out_dir=out_dir)
+                text, csv_path = bd.build_boring_log(base_dir, out_dir=out_dir,
+                                                     write_db=write_db)
                 result = ("ok", text)
             except Exception:
                 result = ("err", traceback.format_exc())
@@ -628,12 +707,15 @@ def _gui():
             self.status.config(text="Merging\u2026")
             self.append("Merging GSA workbooks with the boring logs\u2026\n")
             threading.Thread(target=self._merge_worker,
-                             args=(self.dir_var.get(), self.out_var.get()),
+                             args=(self.dir_var.get(), self.out_var.get(),
+                                   self.db_var.get(), self._merged_dir()),
                              daemon=True).start()
 
-        def _merge_worker(self, base_dir, out_dir):
+        def _merge_worker(self, base_dir, out_dir, write_db, merged_dir):
             try:
-                text, db_path = bd.build_merged(base_dir, out_dir=out_dir)
+                text, csv_path = bd.build_merged(base_dir, out_dir=out_dir,
+                                                 write_db=write_db,
+                                                 merged_dir=merged_dir)
                 result = ("ok", text)
             except Exception:
                 result = ("err", traceback.format_exc())
@@ -656,8 +738,7 @@ def _gui():
         def _apply_csv_path(self):
             """Which CSV the import reads. None = the plain build's own CSV."""
             if self.csv_src_var.get() == "merged":
-                return os.path.join(self.out_var.get() or bd.default_out_dir(),
-                                    bd.OUT_MERGED_CSV)
+                return os.path.join(self._merged_dir(), bd.OUT_MERGED_CSV)
             return None
 
         def _apply_worker(self):

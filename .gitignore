@@ -12,6 +12,9 @@ dist/
 Soil Data/
 soil_db_*_report.txt
 *.db
+# ... and into the merged folder, which is this folder when run from source
+/BH-*.pdf
+/Summary of Field and Laboratory Test Results.csv
 
 # Excel lock files from open workbooks
 ~$*

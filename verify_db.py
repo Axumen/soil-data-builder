@@ -10,6 +10,9 @@ except Exception:
     DB = "soil_investigation.db"
 if not os.path.exists(DB):
     DB = "soil_investigation.db"
+if not os.path.exists(DB):
+    raise SystemExit("No soil_investigation.db found - the .db files are only written "
+                     "with 'Also write .db files' ticked (or --cli --db).")
 
 c = sqlite3.connect(DB)
 print("database:", DB)
