@@ -276,9 +276,72 @@ def _recalculated_path(src):
     return result
 
 
+# Excel's error values, as openpyxl reads them from a cell
+EXCEL_ERRORS = frozenset(("#NULL!", "#DIV/0!", "#VALUE!", "#REF!", "#NAME?", "#NUM!",
+                          "#N/A", "#GETTING_DATA", "#SPILL!", "#CALC!", "#FIELD!",
+                          "#BLOCKED!", "#CONNECT!", "#BUSY!", "#UNKNOWN!", "#PYTHON!"))
+
+# {source path: [sheet!cell, ...]} - cells the recalculation turned into an error,
+# read as last saved in the workbook instead
+_RECALC_RESTORED = {}
+
+
+def is_excel_error(v):
+    return isinstance(v, str) and v.strip().upper() in EXCEL_ERRORS
+
+
 def _load_wb(path, data_only=True):
-    """Load a workbook for reading, recalculating formulas first where possible."""
-    return openpyxl.load_workbook(_recalculated_path(path), data_only=data_only)
+    """Load a workbook for reading, recalculating formulas first where possible.
+
+    The recalculation runs in a hidden Excel of its own, without the user's
+    add-ins and without the other workbooks open. A formula that needs them (an
+    add-in function, INDIRECT into another workbook, ...) then comes out as an
+    error such as #NAME? or #REF!, although the user's Excel shows its value. Such
+    a cell is read as last saved in the workbook instead (when that is not an
+    error too)."""
+    src = os.path.abspath(path)
+    used = _recalculated_path(path)
+    wb = openpyxl.load_workbook(used, data_only=data_only)
+    if data_only and os.path.abspath(used) != src:
+        _restore_errors(wb, src)
+    return wb
+
+
+def restored_notes(paths):
+    """Report lines for the workbooks among `paths` that had cells read as last
+    saved because Excel's recalculation turned them into errors."""
+    out = []
+    for p in paths:
+        cells = _RECALC_RESTORED.get(os.path.abspath(p))
+        if cells:
+            out.append("%s: %d formula cell(s) the recalculation could not compute "
+                       "(%s%s) read as last saved in Excel"
+                       % (os.path.basename(p), len(cells), ", ".join(cells[:3]),
+                          ", ..." if len(cells) > 3 else ""))
+    return out
+
+
+def _restore_errors(wb, src):
+    errors = [(ws.title, c.coordinate) for ws in wb.worksheets
+              for row in ws.iter_rows() for c in row if is_excel_error(c.value)]
+    restored = []
+    if errors:
+        try:
+            saved = openpyxl.load_workbook(src, data_only=True)
+        except Exception:
+            saved = None
+        for sheet, coord in errors if saved is not None else ():
+            try:
+                v = saved[sheet][coord].value
+            except KeyError:
+                continue
+            if v is not None and not is_excel_error(v):
+                wb[sheet][coord].value = v
+                restored.append("%s!%s" % (sheet, coord))
+    if restored:
+        _RECALC_RESTORED[src] = restored
+    else:
+        _RECALC_RESTORED.pop(src, None)
 
 
 # ----------------------------------------------------------------------------
@@ -1352,6 +1415,17 @@ def _cell(ws, col_map, field, row):
     return ws[f"{col}{row}"].value
 
 
+def _text_cell(ws, col_map, field, row, issues):
+    """A text cell of the index table; an Excel error (a formula Excel could not
+    compute, in the saved workbook too) is left out and noted in `issues`."""
+    v = _cell(ws, col_map, field, row)
+    if is_excel_error(v):
+        issues.append("%s: %s in %s!%s%d - left blank (check the formula there)"
+                      % (field, v.strip(), ws.title, col_map[field], row))
+        return None
+    return v
+
+
 def _gsa_header_col_map(ws, hdr_row):
     col_map = {}
     for c in ws[hdr_row]:
@@ -1402,8 +1476,8 @@ def _parse_gsa_index_table(wb):
                 _cell(ws, col_map, "pl", r),
                 _cell(ws, col_map, "pi", r),
             )
-            uscs = _cell(ws, col_map, "uscs", r)
-            desc = _cell(ws, col_map, "description", r)
+            uscs = _text_cell(ws, col_map, "uscs", r, issues)
+            desc = _text_cell(ws, col_map, "description", r, issues)
 
             cells = {}
             for fld in _GSA_WRITABLE_FIELDS:
@@ -1997,6 +2071,8 @@ def build_report_text(conn, files, skipped, include):
     if n_recalc:
         L.append("  recalculated      %d workbook(s) read from an Excel-recalculated copy"
                  % n_recalc)
+    for line in restored_notes([f["path"] for f in files]):
+        L.append("  note: %s" % line)
 
     L.append("")
     L.append("=== Values ordered by depth ===")
@@ -2361,13 +2437,16 @@ def _bl_log_details(ws):
         desc_parts, cons_parts, uscs_parts = [], [], []
         for x in range(r, stop):
             e = ws.cell(row=x, column=desc_col).value
-            if isinstance(e, str) and e.strip() and not _BL_REC_NOTE_RE.match(e.strip()):
+            if isinstance(e, str) and e.strip() and not _BL_REC_NOTE_RE.match(e.strip()) \
+                    and not is_excel_error(e):
                 desc_parts.append(e.strip())
             g = ws.cell(row=x, column=cons_col).value
-            if isinstance(g, str) and g.strip() and g.strip() not in cons_parts:
+            if isinstance(g, str) and g.strip() and g.strip() not in cons_parts \
+                    and not is_excel_error(g):
                 cons_parts.append(g.strip())
             h = ws.cell(row=x, column=uscs_col).value
-            if isinstance(h, str) and h.strip() and h.strip() not in uscs_parts:
+            if isinstance(h, str) and h.strip() and h.strip() not in uscs_parts \
+                    and not is_excel_error(h):
                 uscs_parts.append(h.strip())
 
         if not desc_parts:
@@ -2432,6 +2511,7 @@ def extract_boring_log(base_dir=None):
         if not recs:
             notes.append("%s: no SPT / coring / UDS table found - unrecognised template"
                          % os.path.basename(f["path"]))
+        notes.extend(restored_notes([f["path"]]))
         rows.extend(recs)
     return rows, files, notes
 
@@ -2859,7 +2939,8 @@ def build_merged(base_dir=None, out_dir=None, write_db=False, merged_dir=None):
                  m["recovery"], m["rqd"],
                  m["notes"], m["nmc_source"], m["atterberg_source"], m["gsa_source"]))
         conn.commit()
-        text = merged_report_text(conn, gsa_files, bl_files, bl_notes)
+        text = merged_report_text(conn, gsa_files, bl_files, bl_notes + restored_notes(
+            [f["path"] for f in gsa_files] + [f["path"] for f in bl_files]))
     finally:
         conn.close()
 

@@ -688,6 +688,24 @@ temp folder by path + modified-time).
   are fast. Changing a workbook invalidates its cached copy automatically.
 - If Excel isn't available the tool falls back to the file's cached values (the old
   behaviour), so files with stale caches may come back incomplete.
+- **Formulas the recalculation cannot compute.** The recalculation runs in a hidden
+  Excel of its own, without your add-ins and without the other workbooks open. A
+  formula that needs them (an add-in function, `INDIRECT` into another workbook,
+  ...) comes out there as an error such as `#NAME?` or `#REF!`, although your
+  Excel shows its value. Such a cell is read **as last saved** in the workbook
+  instead, and the report says so:
+
+  ```
+  note: BH-01 - GSA1.xlsx: 2 formula cell(s) the recalculation could not compute (GRAPH!K25, GRAPH!L25) read as last saved in Excel
+  ```
+
+  Open and save the workbook in Excel after changing what such formulas depend on,
+  so the saved value is current.
+- **An error never reaches the CSV.** A USCS or description cell that is an error
+  in the saved workbook too (your Excel shows `#N/A` as well) is left blank, and
+  the CSV's `notes` column names the cell to check, e.g. `uscs: #N/A in GRAPH!K27 -
+  left blank (check the formula there)`. The boring log's USCS, consistency and
+  description cells leave error values out the same way.
 
 ## Sources & extracted values
 

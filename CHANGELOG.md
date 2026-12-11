@@ -14,6 +14,15 @@ in the first line of every report file, and in the exe's Properties > Details.
   header names the printer used. A sheet still refused is tried with the other
   PDF printer, then with Excel's own printer, before the other fallbacks.
 
+### Fixed
+- **USCS and description formulas no longer show up as errors** (`#NAME?`,
+  `#REF!`, `#N/A`, ...) in the CSVs. A formula the hidden Excel's recalculation
+  cannot compute (an add-in function, a link into another workbook) is read as
+  last saved in the workbook, and the report names those cells. A cell that is
+  an error in the saved workbook too is left blank and noted in the `notes`
+  column with the cell to check. This applies to every workbook read, the boring
+  logs included.
+
 ## 1.3.1 (2026-12-05)
 
 ### Fixed
