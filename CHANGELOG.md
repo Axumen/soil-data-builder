@@ -5,6 +5,16 @@ What changed in each released version of SoilDBBuilder. The version is set in
 `SoilDBBuilder-v<version>.exe`. The running version shows in the window title,
 in the first line of every report file, and in the exe's Properties > Details.
 
+## Unreleased
+
+### Fixed
+- **Merge Boring Log with GSA failed with `FileNotFoundError`** when writing the
+  summary CSV. Files in deep folders are now written past Windows' 260-character
+  path limit; a folder typed or pasted with a trailing space or dot, or with
+  quotes (Explorer's *Copy as path*), is cleaned up first; and if a CSV still
+  cannot be written, the message names the file, the folder, the reason and the
+  path length.
+
 ## 1.3.2 (2026-12-12)
 
 ### Changed

@@ -171,24 +171,71 @@ def _connect(db_path, write_db):
     .db file is written (an old one is left as it is)."""
     if not write_db:
         return sqlite3.connect(":memory:")
+    db_path = _long_path(db_path)
     if os.path.exists(db_path):
         os.remove(db_path)
     return sqlite3.connect(db_path)
 
 
+# Windows refuses paths of MAX_PATH (260) characters or more unless they are
+# written in their '\\?\' form; deep project folders reach that easily.
+_LONG_PATH = 240
+
+
+def _long_path(path):
+    r"""`path` in the form Windows accepts past 260 characters ('\\?\X:\...'),
+    when it is that long; unchanged otherwise, and on other systems."""
+    if os.name != "nt":
+        return path
+    p = os.path.abspath(path)
+    if len(p) < _LONG_PATH or p.startswith("\\\\?\\"):
+        return path
+    if p.startswith("\\\\"):                          # \\server\share\...
+        return "\\\\?\\UNC\\" + p[2:]
+    return "\\\\?\\" + p
+
+
 def _open_csv_for_write(path):
-    """open() for writing a CSV, with a clear message when Excel has it open."""
+    """open() for writing a CSV, with a clear message when Excel has it open or
+    the folder cannot be found. Long paths are written in their long form."""
     try:
-        return open(path, "w", newline="", encoding="utf-8")
+        return open(_long_path(path), "w", newline="", encoding="utf-8")
     except PermissionError:
         raise RuntimeError("%s is open in another program (Excel?) - close it and "
                            "run again" % path) from None
+    except FileNotFoundError as e:
+        folder = os.path.dirname(os.path.abspath(path))
+        if not os.path.isdir(_long_path(folder)):
+            why = "the folder does not exist"
+        else:
+            why = "Windows could not create the file there (%s)" % (e.strerror or e)
+        raise RuntimeError("Could not write %s in %s: %s. The full path is %d characters "
+                           "long; if the folder is deep, choose a shorter output / merged "
+                           "folder." % (os.path.basename(path), folder, why,
+                                        len(os.path.abspath(path)))) from None
+
+
+def _trim_path(path, sep):
+    """Drop the spaces and dots that end a folder name, as Windows does when it
+    creates the folder ('Results ' -> 'Results') but not when it opens a file in
+    it: left in, the file cannot be found."""
+    head, tail = (path[:2], path[2:]) if path[1:2] == ":" else ("", path)
+    return head + sep.join(p if p in ("", ".", "..") else (p.rstrip(" .") or p)
+                           for p in tail.split(sep))
 
 
 def _norm(path):
-    """Normalise a path to this platform's separator, so that '/', '\\' and mixed
-    forms all resolve to one consistent (native) form."""
-    return os.path.normpath(path) if path else path
+    """Normalise a folder typed or pasted into the window or the command line:
+    without surrounding spaces or quotes (Explorer's 'Copy as path' adds them),
+    in this platform's separator, and on Windows without the spaces or dots that
+    end a folder name."""
+    if not path:
+        return path
+    path = path.strip().strip('"').strip("'").strip()
+    if not path:
+        return path
+    path = os.path.normpath(path)
+    return _trim_path(path, os.sep) if os.name == "nt" else path
 
 
 # ----------------------------------------------------------------------------
@@ -614,7 +661,7 @@ def _parse_llpl_triplet(llc, plc, pic):
 # File discovery
 # ----------------------------------------------------------------------------
 def discover(base_dir=None):
-    base_dir = _norm(base_dir or get_base_dir())
+    base_dir = _norm(base_dir) or get_base_dir()
     patterns = (
         os.path.join(base_dir, "*.xlsx"),
         os.path.join(base_dir, "*", "*.xlsx"),   # one level of subfolders
@@ -649,7 +696,7 @@ def discover_pdf_targets(base_dir=None):
     Each target carries its borehole id so the per-borehole PDFs can be merged,
     and `sheet`: the one sheet to export (None = all sheets).
     """
-    base_dir = _norm(base_dir or get_base_dir())
+    base_dir = _norm(base_dir) or get_base_dir()
     patterns = (
         os.path.join(base_dir, "*.xlsx"),
         os.path.join(base_dir, "*", "*.xlsx"),   # one level of subfolders
@@ -1117,9 +1164,9 @@ def export_pdf(base_dir=None, out_dir=None, merge=True, boreholes=None,
 
     Returns a text report of the exports.
     """
-    base_dir = _norm(base_dir or get_base_dir())
-    out_dir = _norm(out_dir or default_out_dir())
-    merged_dir = _norm(merged_dir or default_merged_dir())
+    base_dir = _norm(base_dir) or get_base_dir()
+    out_dir = _norm(out_dir) or default_out_dir()
+    merged_dir = _norm(merged_dir) or default_merged_dir()
     targets = all_targets = discover_pdf_targets(base_dir)
     if not targets:
         return NO_PDF_TARGETS % base_dir
@@ -1840,8 +1887,8 @@ def merge_sample(bh, code, cs):
 # Build
 # ----------------------------------------------------------------------------
 def build(base_dir=None, include=None, out_dir=None, write_db=False):
-    base_dir = _norm(base_dir or get_base_dir())
-    out_dir = _norm(out_dir or default_out_dir())
+    base_dir = _norm(base_dir) or get_base_dir()
+    out_dir = _norm(out_dir) or default_out_dir()
     include = set(include) if include else set(EXTRACTED_TESTS)
     include = {t.upper() for t in include}
 
@@ -1938,7 +1985,7 @@ def build(base_dir=None, include=None, out_dir=None, write_db=False):
             writer.writerow(row)
 
     if write_db:
-        with open(schema_path, "w", encoding="utf-8") as f:
+        with open(_long_path(schema_path), "w", encoding="utf-8") as f:
             f.write(SCHEMA_SQL.lstrip())
 
     # cell map (for the CSV -> GSA import) - persist field -> source file/sheet/cell
@@ -2148,8 +2195,8 @@ def build_report_text(conn, files, skipped, include):
 def run(base_dir=None, include=None, out_dir=None, write_db=False):
     """Run the full build; returns (report_text, path of the main output: the .db
     when `write_db`, else the CSV)."""
-    base_dir = _norm(base_dir or get_base_dir())
-    out_dir = _norm(out_dir or default_out_dir())
+    base_dir = _norm(base_dir) or get_base_dir()
+    out_dir = _norm(out_dir) or default_out_dir()
     conn, files, skipped, include = build(base_dir, include, out_dir, write_db)
     try:
         text = build_report_text(conn, files, skipped, include)
@@ -2246,7 +2293,7 @@ ORDER BY substr(borehole_id, 1, instr(borehole_id, '-')),
 
 def discover_boring_logs(base_dir=None):
     """Every 'BH-X - Boring Log.xlsx' in base_dir and ONE level of subfolders."""
-    base_dir = _norm(base_dir or get_base_dir())
+    base_dir = _norm(base_dir) or get_base_dir()
     patterns = (
         os.path.join(base_dir, "*.xlsx"),
         os.path.join(base_dir, "*", "*.xlsx"),
@@ -2496,7 +2543,7 @@ def parse_boring_log(path):
 
 def extract_boring_log(base_dir=None):
     """(rows, files, notes) - every sample in every boring-log workbook."""
-    base_dir = _norm(base_dir or get_base_dir())
+    base_dir = _norm(base_dir) or get_base_dir()
     files = discover_boring_logs(base_dir)
     rows, notes = [], []
     for f in files:
@@ -2547,8 +2594,8 @@ def build_boring_log(base_dir=None, out_dir=None, write_db=False):
     Returns (report_text, csv_path).  Touches neither soil_investigation.db nor
     any other product of build().
     """
-    base_dir = _norm(base_dir or get_base_dir())
-    out_dir = _norm(out_dir or default_out_dir())
+    base_dir = _norm(base_dir) or get_base_dir()
+    out_dir = _norm(out_dir) or default_out_dir()
     os.makedirs(out_dir, exist_ok=True)
 
     rows, files, notes = extract_boring_log(base_dir)
@@ -2809,9 +2856,9 @@ def build_merged(base_dir=None, out_dir=None, write_db=False, merged_dir=None):
 
     Returns (report_text, path of the summary CSV).
     """
-    base_dir = _norm(base_dir or get_base_dir())
-    out_dir = _norm(out_dir or default_out_dir())
-    merged_dir = _norm(merged_dir or default_merged_dir())
+    base_dir = _norm(base_dir) or get_base_dir()
+    out_dir = _norm(out_dir) or default_out_dir()
+    merged_dir = _norm(merged_dir) or default_merged_dir()
     if write_db:
         os.makedirs(out_dir, exist_ok=True)
     os.makedirs(merged_dir, exist_ok=True)
@@ -3239,8 +3286,8 @@ def apply_csv_to_gsa_data(base_dir=None, out_dir=None, csv_path=None, dry_run=Fa
          'files': [{'name', 'error', 'per': {...}, 'lines': [(kind, text), ...]}],
          'total', 'files_processed', 'files_with_changes', 'files_written'}
     """
-    base_dir = _norm(base_dir or get_base_dir())
-    out_dir = _norm(out_dir or default_out_dir())
+    base_dir = _norm(base_dir) or get_base_dir()
+    out_dir = _norm(out_dir) or default_out_dir()
     csv_path = _norm(csv_path) if csv_path else os.path.join(out_dir, OUT_CSV)
     updated_dir = os.path.join(out_dir, "Updated")
 
