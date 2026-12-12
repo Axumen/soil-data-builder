@@ -2889,41 +2889,136 @@ def merged_test_flags(m):
     }
 
 
-def _previous_cost_inputs(path):
-    """The weighing factors, target tests and cost per unit typed into an earlier
-    merged workbook, so a new merge keeps them: {"rate": v, "NMC": (target,
-    factor), ...}. Empty when there is no such workbook (or it cannot be read)."""
-    out = {}
+def _cost_sheet_boreholes(path):
+    """The boreholes listed in the 'Test Count & Cost' sheet of an existing merged
+    workbook (column A), or None when it has no such sheet."""
     try:
-        ws = openpyxl.load_workbook(_long_path(path))[COST_SHEET]
+        wb = openpyxl.load_workbook(_long_path(path), read_only=True)
+        if COST_SHEET not in wb.sheetnames:
+            return None
+        return {str(r[0]).strip() for r in wb[COST_SHEET].iter_rows(min_col=1, max_col=1,
+                                                                    values_only=True)
+                if r[0] is not None}
     except Exception:
-        return out
-    header = None
-    for row in ws.iter_rows():
-        for c in row:
-            if c.value == _RATE_LABEL:
-                out["rate"] = ws.cell(row=c.row, column=c.column + 1).value
-            if c.value == "Target tests" and c.column == 3:
-                header = c.row
-    if header:
-        for r in range(header + 1, header + 1 + 20):
-            name = ws.cell(row=r, column=1).value
-            if name in COST_TESTS:
-                out[name] = (ws.cell(row=r, column=3).value, ws.cell(row=r, column=4).value)
-    return out
+        return None
+
+
+def _summary_rows(merged):
+    """The Summary sheet's rows: the header, then one row per sample with its
+    NMC / LLPL / GSA test flags (1 / 0)."""
+    rows = [[MERGED_HEADERS.get(c, c) for c in MERGED_COLUMNS] +
+            ["%s test" % t for t in COST_TESTS]]
+    for m in merged:
+        flags = merged_test_flags(m)
+        rows.append(_merged_csv_row(m) + [1 if flags[t] else 0 for t in COST_TESTS])
+    return rows
+
+
+def _update_summary_excel(path, rows):
+    """Replace the Summary sheet's contents through Excel, so every other sheet -
+    and anything added to the workbook, charts included - stays exactly as it
+    is. Raises when Excel cannot be used."""
+    excel = _excel_app()
+    wb = excel.Workbooks.Open(os.path.abspath(path), UpdateLinks=0, ReadOnly=False)
+    try:
+        if wb.ReadOnly:
+            raise PermissionError(13, "open in another program", path)
+        try:
+            ws = wb.Worksheets("Summary")
+        except Exception:
+            ws = wb.Worksheets.Add(Before=wb.Worksheets(1))
+            ws.Name = "Summary"
+        try:
+            ws.AutoFilterMode = False
+        except Exception:
+            pass
+        ws.UsedRange.ClearContents()               # values only: formats stay
+        n, w = len(rows), len(rows[0])
+        rng = ws.Range(ws.Cells(1, 1), ws.Cells(n, w))
+        rng.Value = tuple(tuple("" if v is None else v for v in r) for r in rows)
+        try:
+            rng.AutoFilter()
+        except Exception:
+            pass
+        wb.Save()
+    finally:
+        try:
+            wb.Close(False)
+        except Exception:
+            pass
+
+
+def _update_summary_openpyxl(path, rows):
+    """Replace the Summary sheet's contents without Excel. openpyxl keeps the
+    other sheets' cells, formulas and formatting, but not charts or pictures."""
+    from openpyxl.utils import get_column_letter as col
+    wb = openpyxl.load_workbook(_long_path(path))
+    if "Summary" in wb.sheetnames:
+        ws = wb["Summary"]
+        for row in ws.iter_rows():
+            for c in row:
+                c.value = None
+    else:
+        ws = wb.create_sheet("Summary", 0)
+    for r, vals in enumerate(rows, start=1):
+        for c, v in enumerate(vals, start=1):
+            ws.cell(row=r, column=c, value=v)
+    ws.auto_filter.ref = "A1:%s%d" % (col(len(rows[0])), len(rows))
+    wb.save(_long_path(path))
 
 
 def write_merged_xlsx(path, merged):
-    """Write the merged workbook. Sheet 'Summary': one row per sample (the CSV's
-    columns) plus an NMC / LLPL / GSA test column holding 1 or 0 - change one to
-    correct the count. Sheet 'Test Count & Cost': the tests per borehole (formulas
-    on those columns), then the weighing factors: actual tests vs target tests,
-    each times its weighing factor and the cost per weighted unit. The yellow
-    cells are typed in, and kept when the merge is run again."""
+    """Write the merged workbook; returns ({test: count}, [report notes]).
+
+    The first time, the whole workbook is made. Sheet 'Summary': one row per
+    sample (the merged columns) plus an NMC / LLPL / GSA test column holding 1 or
+    0. Sheet 'Test Count & Cost': the tests per borehole (formulas on those
+    columns), then the weighing factors: actual tests vs target tests, each times
+    its weighing factor and the cost per weighted unit.
+
+    Once the workbook exists, only the Summary sheet's contents are replaced: the
+    cost sheet, and anything else in the workbook, is left as it is (its formulas
+    read the Summary sheet's whole columns, so they follow the new rows)."""
+    rows = _summary_rows(merged)
+    totals = {t: sum(r[len(MERGED_COLUMNS) + i] for r in rows[1:])
+              for i, t in enumerate(COST_TESTS)}
+    notes = []
+    if os.path.exists(_long_path(path)):
+        listed = _cost_sheet_boreholes(path)
+        try:
+            try:
+                _update_summary_excel(path, rows)
+                how = ""
+            except PermissionError:
+                raise
+            except Exception:
+                _excel_quit()
+                _update_summary_openpyxl(path, rows)
+                how = (" (without Excel: charts or pictures added to the workbook "
+                       "are not kept)")
+        except PermissionError:
+            raise RuntimeError("%s is open in another program (Excel?) - close it and "
+                               "run again" % path) from None
+        notes.append("updated the Summary sheet only; '%s' and any other sheet are "
+                     "left as they are%s" % (COST_SHEET, how))
+        if listed is not None:
+            new_bh = []
+            for m in merged:
+                if m["bh"] not in listed and m["bh"] not in new_bh:
+                    new_bh.append(m["bh"])
+            if new_bh:
+                notes.append("not in the '%s' sheet: %s - add a row for each (its tests "
+                             "are counted on the Summary sheet), or delete the workbook "
+                             "to make it afresh" % (COST_SHEET, ", ".join(new_bh)))
+        return totals, notes
+    _create_merged_xlsx(path, rows, merged)
+    return totals, notes
+
+
+def _create_merged_xlsx(path, rows, merged):
     from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
     from openpyxl.utils import get_column_letter as col
 
-    keep = _previous_cost_inputs(path) if os.path.exists(_long_path(path)) else {}
     bold = Font(bold=True)
     head_fill = PatternFill("solid", fgColor="DDE7F3")
     input_fill = PatternFill("solid", fgColor="FFF2CC")
@@ -2935,16 +3030,14 @@ def write_merged_xlsx(path, merged):
     wb = openpyxl.Workbook()
     ws = wb.active
     ws.title = "Summary"
-    cols = [MERGED_HEADERS.get(c, c) for c in MERGED_COLUMNS] + \
-        ["%s test" % t for t in COST_TESTS]
-    ws.append(cols)
+    cols = rows[0]
+    for r in rows:
+        ws.append(r)
     for c in ws[1]:
         c.font, c.fill, c.alignment, c.border = bold, head_fill, wrap, box
     flag_col = {t: len(MERGED_COLUMNS) + 1 + i for i, t in enumerate(COST_TESTS)}
     bh_set = []
     for m in merged:
-        flags = merged_test_flags(m)
-        ws.append(_merged_csv_row(m) + [1 if flags[t] else 0 for t in COST_TESTS])
         if m["bh"] not in bh_set:
             bh_set.append(m["bh"])
     last = ws.max_row
@@ -2962,8 +3055,8 @@ def write_merged_xlsx(path, merged):
     cs["A1"] = "Test count and cost"
     cs["A1"].font = Font(bold=True, size=14)
     cs["A2"] = ("Counted from the 'Summary' sheet (its NMC / LLPL / GSA test columns: "
-                "1 = tested). Yellow cells are yours to fill in; they are kept when the "
-                "merge is run again.")
+                "1 = tested). Yellow cells are yours to fill in. Merging again only "
+                "replaces the Summary sheet: this sheet is left as it is.")
     cs["A2"].font = Font(italic=True, color="555555")
 
     # --- tests per borehole ---
@@ -2974,7 +3067,7 @@ def write_merged_xlsx(path, merged):
     for i, h in enumerate(head, start=1):
         c = cs.cell(row=r, column=i, value=h)
         c.font, c.fill, c.border, c.alignment = bold, head_fill, box, wrap
-    rng = lambda i: "Summary!$%s$2:$%s$%d" % (col(i), col(i), max(last, 2))
+    rng = lambda i: "Summary!$%s:$%s" % (col(i), col(i))       # whole column
     first_bh = r + 1
     for bh in bh_set:
         r += 1
@@ -3000,7 +3093,7 @@ def write_merged_xlsx(path, merged):
     cs.cell(row=r, column=1, value="Weighing factors").font = Font(bold=True, size=12)
     r += 1
     cs.cell(row=r, column=1, value=_RATE_LABEL)
-    rate = cs.cell(row=r, column=2, value=keep.get("rate", 1))
+    rate = cs.cell(row=r, column=2, value=1)
     rate.fill, rate.border, rate.number_format = input_fill, box, "#,##0.00"
     cs.cell(row=r, column=3, value="Leave 1 when the weighing factors are the cost of "
                                    "one test.").font = Font(italic=True, color="555555")
@@ -3015,11 +3108,10 @@ def write_merged_xlsx(path, merged):
     first_t = r + 1
     for t in COST_TESTS:
         r += 1
-        target, factor = keep.get(t, (None, 1))      # factor 1 until one is typed in
         cs.cell(row=r, column=1, value=t)
         cs.cell(row=r, column=2, value="=%s" % total_of[t])
-        cs.cell(row=r, column=3, value=target).fill = input_fill
-        cs.cell(row=r, column=4, value=factor).fill = input_fill
+        cs.cell(row=r, column=3, value=None).fill = input_fill        # target tests
+        cs.cell(row=r, column=4, value=1).fill = input_fill           # weighing factor
         cs.cell(row=r, column=5, value="=B%d*D%d*%s" % (r, r, rate_ref))
         cs.cell(row=r, column=6, value="=C%d*D%d*%s" % (r, r, rate_ref))
         cs.cell(row=r, column=7, value="=E%d-F%d" % (r, r))
@@ -3048,11 +3140,6 @@ def write_merged_xlsx(path, merged):
     except PermissionError:
         raise RuntimeError("%s is open in another program (Excel?) - close it and "
                            "run again" % path) from None
-    totals = {t: 0 for t in COST_TESTS}
-    for m in merged:
-        for t, v in merged_test_flags(m).items():
-            totals[t] += v
-    return totals
 
 
 def build_merged(base_dir=None, out_dir=None, write_db=False, merged_dir=None):
@@ -3197,13 +3284,17 @@ def build_merged(base_dir=None, out_dir=None, write_db=False, merged_dir=None):
         conn.close()
 
     xlsx_path = os.path.join(merged_dir, OUT_MERGED_XLSX)
-    totals = write_merged_xlsx(xlsx_path, merged)
+    existed = os.path.exists(_long_path(xlsx_path))
+    totals, xnotes = write_merged_xlsx(xlsx_path, merged)
     text += "\n\n=== Test count ===\n" + "\n".join(
         "  %-5s %d" % (t, totals[t]) for t in COST_TESTS)
     text += ("\n  (weighing factors and target tests: sheet '%s' of %s)"
              % (COST_SHEET, OUT_MERGED_XLSX))
+    for n in xnotes:
+        text += "\n  note: %s" % n
 
-    text += "\n\nWrote %s in:\n%s" % (OUT_MERGED_XLSX, merged_dir)
+    text += "\n\n%s %s in:\n%s" % ("Updated" if existed else "Wrote", OUT_MERGED_XLSX,
+                                    merged_dir)
     if write_db:
         text += "\nWrote %s in:\n%s" % (OUT_MERGED_DB, out_dir)
     _excel_quit()

@@ -14,9 +14,11 @@ in the first line of every report file, and in the exe's Properties > Details.
   sample (1 = tested). Sheet *Test Count & Cost* counts the NMC, LLPL and GSA
   tests per borehole, and has a **weighing factors** table: actual vs target
   tests, each times its weighing factor and a cost per weighted unit, giving the
-  actual and target test cost, the difference and actual / target. The target
-  tests, factors and cost per unit you type in are kept when the merge is run
-  again. The report lists the test count.
+  actual and target test cost, the difference and actual / target. Merging
+  again **only replaces the Summary sheet**: the cost sheet, and anything else you
+  added to the workbook, is left as it is, and the report names any new borehole
+  that needs a row there. Delete the workbook to have it made afresh. The report
+  lists the test count.
 - **Import → GSA** reads the merged workbook's *Summary* sheet (the *merged
   build* choice) instead of the merged CSV. A cell the merge left blank because
   GSA shows an Excel error there is no longer cleared.

@@ -641,8 +641,24 @@ extracted.
     and the cost of one weighted unit.
 
   The yellow cells — target tests, weighing factors, cost per weighted unit — are
-  yours to fill in. **They are kept when the merge is run again**; the counts are
-  worked out afresh. Close the workbook in Excel before merging again.
+  yours to fill in.
+
+**Merging again only replaces the Summary sheet.** Once the workbook exists, the
+merge writes the new raw data into *Summary* and leaves *Test Count & Cost* — and
+any sheet, note, colour or formula you added — exactly as it is; the counts follow
+the new data because they are formulas on the Summary sheet. So:
+
+- a `0` or `1` you typed in a Summary test column is replaced by the merge — make
+  such corrections on the cost sheet instead, or after the last merge;
+- a **new borehole** has no row on the cost sheet yet: the report names it
+  (`not in the 'Test Count & Cost' sheet: BH-03 - add a row for each ...`); copy a
+  borehole row and change its name, or delete the workbook to have it made afresh;
+- to rebuild the cost sheet from scratch, delete the workbook and merge again.
+
+The Summary sheet is updated through Excel when it is installed (so charts and
+pictures elsewhere in the workbook are kept); without Excel it is updated directly,
+which keeps the cells but not charts or pictures — the report says which. Close the
+workbook in Excel before merging again.
 
 The report ends with the test count:
 

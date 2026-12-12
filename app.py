@@ -29,7 +29,8 @@ In the GUI the **Boring Log** tab has two independent actions:
   writes `Summary of Field and Laboratory Test Results.xlsx` to the merged folder:
   the summary table, the NMC / LLPL / GSA test count per borehole, and weighing
   factors for the actual vs target test cost (+ `merged_soil_investigation.db` to
-  the output folder with --db).
+  the output folder with --db). Once the workbook exists, merging again replaces
+  only its Summary sheet; the cost sheet is left as it is.
 
 Run --cli --boring-log -> extracts the SPT N-values from 'BH-X - Boring Log.xlsx'
                        into boring_log_samples.csv + boring_log.db (separate
