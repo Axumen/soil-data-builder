@@ -18,7 +18,8 @@ in the first line of every report file, and in the exe's Properties > Details.
   again **only replaces the Summary sheet**: the cost sheet, and anything else you
   added to the workbook, is left as it is, and the report names any new borehole
   that needs a row there. Delete the workbook to have it made afresh. The report
-  lists the test count.
+  lists the test count. A sample marked `visual description only` in its LL
+  column counts for no test (NMC, LLPL or GSA).
 - **Import → GSA** reads the merged workbook's *Summary* sheet (the *merged
   build* choice) instead of the merged CSV. A cell the merge left blank because
   GSA shows an Excel error there is no longer cleared.

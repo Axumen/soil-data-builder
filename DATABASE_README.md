@@ -629,6 +629,11 @@ extracted.
     non-plastic) — `insufficient sample`, `no recovery` and `-` do not count,
   - **GSA** when it has a gravel, sand or fines percentage.
 
+  A sample whose **LL column says `visual description only`** (any case, or split
+  over LL / PL / PI) was described by eye, not tested: it counts as **0 for NMC,
+  LLPL and GSA**, even if a water content or gradation is also on its row. The
+  report says how many such samples there were.
+
   UDS samples count with their own MC / LL / PL from the boring log.
 - **Test Count & Cost** — worked out by Excel from the Summary sheet:
   - *Tests per borehole*: samples, NMC, LLPL and GSA tests per borehole, and the

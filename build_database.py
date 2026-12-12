@@ -2871,12 +2871,26 @@ COST_SHEET = "Test Count & Cost"
 _RATE_LABEL = "Cost per weighted unit"
 
 
+VISUAL_ONLY = "visual description only"
+
+
+def is_visual_only(m):
+    """True when the sample's LL column (or PL / PI, where a split phrase can land)
+    says 'visual description only': the soil was described by eye, not tested."""
+    return any(isinstance(m.get(k), str) and " ".join(m[k].split()).lower() == VISUAL_ONLY
+               for k in ("ll", "pl", "pi"))
+
+
 def merged_test_flags(m):
     """{test: True/False} - which of COST_TESTS a merged sample had.
 
     NMC: a water content. LLPL: a liquid or plastic limit, or 'NP' (tested, found
     non-plastic); 'insufficient sample', 'no recovery' and '-' are not tests. GSA:
-    a gravel, sand or fines percentage."""
+    a gravel, sand or fines percentage. A sample marked 'visual description only'
+    in its LL column counts for none of them, whatever else its row holds."""
+    if is_visual_only(m):
+        return {t: False for t in COST_TESTS}
+
     def num(v):
         return isinstance(v, (int, float)) and not isinstance(v, bool)
 
@@ -3055,7 +3069,8 @@ def _create_merged_xlsx(path, rows, merged):
     cs["A1"] = "Test count and cost"
     cs["A1"].font = Font(bold=True, size=14)
     cs["A2"] = ("Counted from the 'Summary' sheet (its NMC / LLPL / GSA test columns: "
-                "1 = tested). Yellow cells are yours to fill in. Merging again only "
+                "1 = tested; 'visual description only' in LL counts as none). Yellow cells "
+                "are yours to fill in. Merging again only "
                 "replaces the Summary sheet: this sheet is left as it is.")
     cs["A2"].font = Font(italic=True, color="555555")
 
@@ -3288,6 +3303,10 @@ def build_merged(base_dir=None, out_dir=None, write_db=False, merged_dir=None):
     totals, xnotes = write_merged_xlsx(xlsx_path, merged)
     text += "\n\n=== Test count ===\n" + "\n".join(
         "  %-5s %d" % (t, totals[t]) for t in COST_TESTS)
+    visual = sum(1 for m in merged if is_visual_only(m))
+    if visual:
+        text += ("\n  (%d sample(s) marked 'visual description only' in LL: not counted "
+                 "for NMC, LLPL or GSA)" % visual)
     text += ("\n  (weighing factors and target tests: sheet '%s' of %s)"
              % (COST_SHEET, OUT_MERGED_XLSX))
     for n in xnotes:
