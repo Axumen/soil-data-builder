@@ -92,7 +92,7 @@ OUT_BL_CSV = "boring_log_samples.csv"
 # so it goes to the merged folder (next to the exe) under a readable name; the
 # optional .db stays in the output folder with the other working files.
 OUT_MERGED_DB = "merged_soil_investigation.db"
-OUT_MERGED_CSV = "Summary of Field and Laboratory Test Results.csv"
+OUT_MERGED_XLSX = "Summary of Field and Laboratory Test Results.xlsx"
 
 EXTRACTED_TESTS = ("NMC", "LLPL", "GSA")
 
@@ -2850,6 +2850,211 @@ def _merged_csv_row(m):
     ]
 
 
+# ----------------------------------------------------------------------------
+# Merged workbook (.xlsx): the summary table, the test count per borehole, and
+# the weighing factors that turn the counts into actual vs target test cost
+# ----------------------------------------------------------------------------
+MERGED_HEADERS = {
+    "borehole_id": "Borehole", "sample_code": "Sample", "sample_type": "Type",
+    "sample_number": "No.", "depth_from_m": "From (m)", "depth_to_m": "To (m)",
+    "test_depth_m": "Test depth (m)", "n_raw": "N raw", "n_corrected": "N corrected",
+    "consistency": "Consistency", "nmc_pct": "NMC (%)", "ll": "LL", "pl": "PL",
+    "pi": "PI", "uscs": "USCS", "description": "Description",
+    "gravel_pct": "Gravel (%)", "sand_pct": "Sand (%)", "fines_pct": "Fines (%)",
+    "d10_mm": "D10 (mm)", "d30_mm": "D30 (mm)", "d50_mm": "D50 (mm)",
+    "d60_mm": "D60 (mm)", "cu": "Cu", "cc": "Cc",
+    "main_classification": "Classification", "recovery_pct": "Recovery (%)",
+    "rqd_pct": "RQD (%)", "notes": "Notes",
+}
+COST_TESTS = ("NMC", "LLPL", "GSA")       # the tests counted and costed, in order
+COST_SHEET = "Test Count & Cost"
+_RATE_LABEL = "Cost per weighted unit"
+
+
+def merged_test_flags(m):
+    """{test: True/False} - which of COST_TESTS a merged sample had.
+
+    NMC: a water content. LLPL: a liquid or plastic limit, or 'NP' (tested, found
+    non-plastic); 'insufficient sample', 'no recovery' and '-' are not tests. GSA:
+    a gravel, sand or fines percentage."""
+    def num(v):
+        return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+    def np_(v):
+        return isinstance(v, str) and v.strip().upper() == "NP"
+    return {
+        "NMC": num(m.get("nmc")),
+        "LLPL": any(num(m.get(k)) or np_(m.get(k)) for k in ("ll", "pl", "pi")),
+        "GSA": any(num(m.get(k)) for k in ("gravel", "sand", "fines")),
+    }
+
+
+def _previous_cost_inputs(path):
+    """The weighing factors, target tests and cost per unit typed into an earlier
+    merged workbook, so a new merge keeps them: {"rate": v, "NMC": (target,
+    factor), ...}. Empty when there is no such workbook (or it cannot be read)."""
+    out = {}
+    try:
+        ws = openpyxl.load_workbook(_long_path(path))[COST_SHEET]
+    except Exception:
+        return out
+    header = None
+    for row in ws.iter_rows():
+        for c in row:
+            if c.value == _RATE_LABEL:
+                out["rate"] = ws.cell(row=c.row, column=c.column + 1).value
+            if c.value == "Target tests" and c.column == 3:
+                header = c.row
+    if header:
+        for r in range(header + 1, header + 1 + 20):
+            name = ws.cell(row=r, column=1).value
+            if name in COST_TESTS:
+                out[name] = (ws.cell(row=r, column=3).value, ws.cell(row=r, column=4).value)
+    return out
+
+
+def write_merged_xlsx(path, merged):
+    """Write the merged workbook. Sheet 'Summary': one row per sample (the CSV's
+    columns) plus an NMC / LLPL / GSA test column holding 1 or 0 - change one to
+    correct the count. Sheet 'Test Count & Cost': the tests per borehole (formulas
+    on those columns), then the weighing factors: actual tests vs target tests,
+    each times its weighing factor and the cost per weighted unit. The yellow
+    cells are typed in, and kept when the merge is run again."""
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+    from openpyxl.utils import get_column_letter as col
+
+    keep = _previous_cost_inputs(path) if os.path.exists(_long_path(path)) else {}
+    bold = Font(bold=True)
+    head_fill = PatternFill("solid", fgColor="DDE7F3")
+    input_fill = PatternFill("solid", fgColor="FFF2CC")
+    total_fill = PatternFill("solid", fgColor="F2F2F2")
+    thin = Side(style="thin", color="B7B7B7")
+    box = Border(left=thin, right=thin, top=thin, bottom=thin)
+    wrap = Alignment(wrap_text=True, vertical="center")
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Summary"
+    cols = [MERGED_HEADERS.get(c, c) for c in MERGED_COLUMNS] + \
+        ["%s test" % t for t in COST_TESTS]
+    ws.append(cols)
+    for c in ws[1]:
+        c.font, c.fill, c.alignment, c.border = bold, head_fill, wrap, box
+    flag_col = {t: len(MERGED_COLUMNS) + 1 + i for i, t in enumerate(COST_TESTS)}
+    bh_set = []
+    for m in merged:
+        flags = merged_test_flags(m)
+        ws.append(_merged_csv_row(m) + [1 if flags[t] else 0 for t in COST_TESTS])
+        if m["bh"] not in bh_set:
+            bh_set.append(m["bh"])
+    last = ws.max_row
+    widths = {"Description": 44, "Notes": 50, "Consistency": 13, "Classification": 14}
+    for i, name in enumerate(cols, start=1):
+        ws.column_dimensions[col(i)].width = widths.get(name, max(8, min(14, len(name) + 2)))
+    ws.row_dimensions[1].height = 30
+    ws.freeze_panes = "C2"
+    ws.auto_filter.ref = "A1:%s%d" % (col(len(cols)), last)
+
+    cs = wb.create_sheet(COST_SHEET)
+    cs.column_dimensions["A"].width = 23
+    for c in "BCDEFGH":
+        cs.column_dimensions[c].width = 15
+    cs["A1"] = "Test count and cost"
+    cs["A1"].font = Font(bold=True, size=14)
+    cs["A2"] = ("Counted from the 'Summary' sheet (its NMC / LLPL / GSA test columns: "
+                "1 = tested). Yellow cells are yours to fill in; they are kept when the "
+                "merge is run again.")
+    cs["A2"].font = Font(italic=True, color="555555")
+
+    # --- tests per borehole ---
+    r = 4
+    cs.cell(row=r, column=1, value="Tests per borehole").font = Font(bold=True, size=12)
+    r += 1
+    head = ["Borehole", "Samples"] + list(COST_TESTS)
+    for i, h in enumerate(head, start=1):
+        c = cs.cell(row=r, column=i, value=h)
+        c.font, c.fill, c.border, c.alignment = bold, head_fill, box, wrap
+    rng = lambda i: "Summary!$%s$2:$%s$%d" % (col(i), col(i), max(last, 2))
+    first_bh = r + 1
+    for bh in bh_set:
+        r += 1
+        cs.cell(row=r, column=1, value=bh)
+        cs.cell(row=r, column=2, value="=COUNTIF(%s,$A%d)" % (rng(1), r))
+        for i, t in enumerate(COST_TESTS, start=3):
+            cs.cell(row=r, column=i, value="=SUMIF(%s,$A%d,%s)" % (rng(1), r, rng(flag_col[t])))
+        for i in range(1, len(head) + 1):
+            cs.cell(row=r, column=i).border = box
+    r += 1
+    total_row = r
+    cs.cell(row=r, column=1, value="Total")
+    for i in range(2, len(head) + 1):
+        cs.cell(row=r, column=i, value="=SUM(%s%d:%s%d)" % (col(i), first_bh, col(i),
+                                                            max(r - 1, first_bh)))
+    for i in range(1, len(head) + 1):
+        c = cs.cell(row=r, column=i)
+        c.font, c.fill, c.border = bold, total_fill, box
+    total_of = {t: "%s%d" % (col(3 + i), total_row) for i, t in enumerate(COST_TESTS)}
+
+    # --- weighing factors: actual vs target cost ---
+    r += 2
+    cs.cell(row=r, column=1, value="Weighing factors").font = Font(bold=True, size=12)
+    r += 1
+    cs.cell(row=r, column=1, value=_RATE_LABEL)
+    rate = cs.cell(row=r, column=2, value=keep.get("rate", 1))
+    rate.fill, rate.border, rate.number_format = input_fill, box, "#,##0.00"
+    cs.cell(row=r, column=3, value="Leave 1 when the weighing factors are the cost of "
+                                   "one test.").font = Font(italic=True, color="555555")
+    rate_ref = "$B$%d" % r
+    r += 2
+    head = ["Test", "Actual tests", "Target tests", "Weighing factor", "Actual cost",
+            "Target cost", "Difference (actual - target)", "Actual / target"]
+    for i, h in enumerate(head, start=1):
+        c = cs.cell(row=r, column=i, value=h)
+        c.font, c.fill, c.border, c.alignment = bold, head_fill, box, wrap
+    cs.row_dimensions[r].height = 30
+    first_t = r + 1
+    for t in COST_TESTS:
+        r += 1
+        target, factor = keep.get(t, (None, 1))      # factor 1 until one is typed in
+        cs.cell(row=r, column=1, value=t)
+        cs.cell(row=r, column=2, value="=%s" % total_of[t])
+        cs.cell(row=r, column=3, value=target).fill = input_fill
+        cs.cell(row=r, column=4, value=factor).fill = input_fill
+        cs.cell(row=r, column=5, value="=B%d*D%d*%s" % (r, r, rate_ref))
+        cs.cell(row=r, column=6, value="=C%d*D%d*%s" % (r, r, rate_ref))
+        cs.cell(row=r, column=7, value="=E%d-F%d" % (r, r))
+        cs.cell(row=r, column=8, value='=IF(F%d=0,"",E%d/F%d)' % (r, r, r))
+        for i in range(1, len(head) + 1):
+            cs.cell(row=r, column=i).border = box
+    r += 1
+    cs.cell(row=r, column=1, value="Total")
+    for i in (2, 3, 5, 6, 7):
+        cs.cell(row=r, column=i, value="=SUM(%s%d:%s%d)" % (col(i), first_t, col(i), r - 1))
+    cs.cell(row=r, column=8, value='=IF(F%d=0,"",E%d/F%d)' % (r, r, r))
+    for i in range(1, len(head) + 1):
+        c = cs.cell(row=r, column=i)
+        c.font, c.fill, c.border = bold, total_fill, box
+    for row in cs.iter_rows(min_row=first_t, max_row=r, min_col=4, max_col=7):
+        for c in row:
+            c.number_format = "#,##0.00"
+    for row in cs.iter_rows(min_row=first_t, max_row=r, min_col=8, max_col=8):
+        for c in row:
+            c.number_format = "0.0%"
+    cs.freeze_panes = "A4"
+
+    wb.calculation.fullCalcOnLoad = True       # Excel works the formulas out on opening
+    try:
+        wb.save(_long_path(path))
+    except PermissionError:
+        raise RuntimeError("%s is open in another program (Excel?) - close it and "
+                           "run again" % path) from None
+    totals = {t: 0 for t in COST_TESTS}
+    for m in merged:
+        for t, v in merged_test_flags(m).items():
+            totals[t] += v
+    return totals
+
+
 def build_merged(base_dir=None, out_dir=None, write_db=False, merged_dir=None):
     """Build the GSA + boring-log merge: the summary CSV into `merged_dir` (default
     the exe's folder) and, with `write_db`, its own database into `out_dir`.
@@ -2991,18 +3196,18 @@ def build_merged(base_dir=None, out_dir=None, write_db=False, merged_dir=None):
     finally:
         conn.close()
 
-    csv_path = os.path.join(merged_dir, OUT_MERGED_CSV)
-    with _open_csv_for_write(csv_path) as f:
-        writer = csv.writer(f)
-        writer.writerow(MERGED_COLUMNS)
-        for m in merged:
-            writer.writerow(_merged_csv_row(m))
+    xlsx_path = os.path.join(merged_dir, OUT_MERGED_XLSX)
+    totals = write_merged_xlsx(xlsx_path, merged)
+    text += "\n\n=== Test count ===\n" + "\n".join(
+        "  %-5s %d" % (t, totals[t]) for t in COST_TESTS)
+    text += ("\n  (weighing factors and target tests: sheet '%s' of %s)"
+             % (COST_SHEET, OUT_MERGED_XLSX))
 
-    text += "\n\nWrote %s in:\n%s" % (OUT_MERGED_CSV, merged_dir)
+    text += "\n\nWrote %s in:\n%s" % (OUT_MERGED_XLSX, merged_dir)
     if write_db:
         text += "\nWrote %s in:\n%s" % (OUT_MERGED_DB, out_dir)
     _excel_quit()
-    return text, csv_path
+    return text, xlsx_path
 
 
 def merged_report_text(conn, gsa_files, bl_files, notes=None):
@@ -3141,15 +3346,42 @@ def _gsa_index_cells(wb):
 
 
 def _read_csv_raw(csv_path):
-    """Read the compiled CSV as raw strings, keyed by (borehole_id, sample_code)."""
+    """Read the compiled CSV - or the merged workbook's 'Summary' sheet - as raw
+    strings, keyed by (borehole_id, sample_code)."""
     rows = {}
-    with open(csv_path, newline="", encoding="utf-8") as f:
-        for r in csv.DictReader(f):
-            bh = (r.get("borehole_id") or "").strip()
-            code = (r.get("sample_code") or "").strip()
-            if bh and code:
-                rows[(bh, code)] = r
+    for r in (_read_merged_xlsx_rows(csv_path) if csv_path.lower().endswith(".xlsx")
+              else _csv_dict_rows(csv_path)):
+        bh = (r.get("borehole_id") or "").strip()
+        code = (r.get("sample_code") or "").strip()
+        if bh and code:
+            rows[(bh, code)] = r
     return rows
+
+
+def _csv_dict_rows(csv_path):
+    with open(_long_path(csv_path), newline="", encoding="utf-8") as f:
+        return list(csv.DictReader(f))
+
+
+def _cell_text(v):
+    """A workbook cell as the text a CSV would hold: 24.3 -> '24.3', 28.0 -> '28'."""
+    if v is None:
+        return ""
+    if isinstance(v, float):
+        return ("%.10f" % v).rstrip("0").rstrip(".")
+    return str(v)
+
+
+def _read_merged_xlsx_rows(path):
+    """The 'Summary' sheet of the merged workbook as CSV-like rows: its headers
+    ('Borehole', 'NMC (%)', ...) mapped back to the column names ('borehole_id',
+    'nmc_pct', ...)."""
+    back = {v.lower(): k for k, v in MERGED_HEADERS.items()}
+    ws = openpyxl.load_workbook(_long_path(path), data_only=True)["Summary"]
+    it = ws.iter_rows(values_only=True)
+    keys = [back.get(str(h or "").strip().lower(), str(h or "").strip())
+            for h in next(it, ())]
+    return [{k: _cell_text(v) for k, v in zip(keys, row)} for row in it]
 
 
 def _number_format_from_text(s):
@@ -3297,8 +3529,11 @@ def apply_csv_to_gsa_data(base_dir=None, out_dir=None, csv_path=None, dry_run=Fa
                 files_processed=0, files_with_changes=0, files_written=[])
 
     if not os.path.exists(csv_path):
-        data["error"] = ("CSV not found:\n%s\nRun Build Database (or Merge Boring Log "
-                         "with GSA) first to produce it." % csv_path)
+        data["error"] = ("%s not found:\n%s\nRun %s first to produce it."
+                         % ("Workbook" if csv_path.lower().endswith(".xlsx") else "CSV",
+                            csv_path,
+                            "Merge Boring Log with GSA" if csv_path.lower().endswith(".xlsx")
+                            else "Build Database"))
         return data
 
     csv_rows = _read_csv_raw(csv_path)
@@ -3349,6 +3584,13 @@ def apply_csv_to_gsa_data(base_dir=None, out_dir=None, csv_path=None, dry_run=Fa
                     entry["lines"].append(("skipped", dict(
                         code=code, field=field, cell=cell, old="", new="",
                         note=_join_note("invalid CSV value", note))))
+                elif action == "clear" and is_excel_error(old):
+                    # the build leaves an error value out (blank), so a blank
+                    # here is no edit: the cell and its formula stay as they are
+                    per["unchanged"] += 1
+                    entry["lines"].append(("unchanged", dict(
+                        code=code, field=field, cell=cell, old=_disp(old),
+                        new=_disp(old), note=_join_note("Excel error, left as it is", note))))
                 elif action == "clear":
                     if old is not None:
                         writes.append(dict(sheet=rr["sheet"], cell=cell, action="clear"))

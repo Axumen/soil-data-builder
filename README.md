@@ -41,7 +41,7 @@ python app.py --cli --out "D:\results"
 
 All CLI options are listed in `DATABASE_README.md`. When run from source, the
 search folder defaults to this folder, output goes to `Soil Data\` here, and the
-merged results (`BH-X.pdf`, the summary CSV) to this folder itself; all of them are
+merged results (`BH-X.pdf`, the summary workbook) to this folder itself; all of them are
 git-ignored.
 
 ## Compile the .exe

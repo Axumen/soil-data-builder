@@ -7,6 +7,20 @@ in the first line of every report file, and in the exe's Properties > Details.
 
 ## Unreleased
 
+### Changed
+- **Merge Boring Log with GSA now writes an Excel workbook**,
+  `Summary of Field and Laboratory Test Results.xlsx`, instead of the CSV. Sheet
+  *Summary* holds the merged table, plus an NMC / LLPL / GSA test column per
+  sample (1 = tested). Sheet *Test Count & Cost* counts the NMC, LLPL and GSA
+  tests per borehole, and has a **weighing factors** table: actual vs target
+  tests, each times its weighing factor and a cost per weighted unit, giving the
+  actual and target test cost, the difference and actual / target. The target
+  tests, factors and cost per unit you type in are kept when the merge is run
+  again. The report lists the test count.
+- **Import → GSA** reads the merged workbook's *Summary* sheet (the *merged
+  build* choice) instead of the merged CSV. A cell the merge left blank because
+  GSA shows an Excel error there is no longer cleared.
+
 ### Fixed
 - **Merge Boring Log with GSA failed with `FileNotFoundError`** when writing the
   summary CSV. Files in deep folders are now written past Windows' 260-character

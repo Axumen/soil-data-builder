@@ -17,7 +17,7 @@ extracted from the lab Excel worksheets, keyed and ordered by depth.
 | `boring_log_samples.csv` | **Separate product** — every SS / CS / UDS sample from the boring logs with its SPT N-values, USCS / consistency / description and interval; blank buffer row between boreholes. |
 | `boring_log.db` | **Separate product** — SQLite database of the boring-log samples (`boreholes` → `boring_log_samples`, view `v_boring_log`). Only with _Also write .db files_. |
 | `merged_soil_investigation.db` | **Separate product** — GSA merged with the boring logs: GSA index values **plus** N-values, coring recovery/RQD, UDS values and the SPT test depth (`v_merged`). Only with _Also write .db files_. |
-| `Summary of Field and Laboratory Test Results.csv` | Flat export of the merged build (GSA + boring log), ordered by depth — written to the **merged folder** (next to the exe), not the output folder. Formerly `merged_samples_by_depth.csv`. |
+| `Summary of Field and Laboratory Test Results.xlsx` | The merged build (GSA + boring log) — written to the **merged folder** (next to the exe), not the output folder. Sheet *Summary*: one row per sample, ordered by depth; sheet *Test Count & Cost*: the NMC / LLPL / GSA tests per borehole and the weighing factors for actual vs target test cost (see [The merged workbook](#the-merged-workbook)). Before 1.4.0 this was `Summary of Field and Laboratory Test Results.csv`. |
 | `BH-X.pdf` | Each borehole's merged PDF (boring log, GSA, UCT by default) — **merged folder**. |
 | `build_database.py` | The engine: discovery + parsing + merge + build + import + boring-log extraction + merged build. |
 | `verify_db.py` | Quick sanity-check queries. |
@@ -47,7 +47,7 @@ job**, and a shared log pane:
     `boring_log_samples.csv`, and the `.db` files when asked for.
   - **Merged** (default: the exe's own folder, i.e. just outside the borehole
     folders) gets the merged results: each borehole's `BH-X.pdf` and
-    `Summary of Field and Laboratory Test Results.csv`.
+    `Summary of Field and Laboratory Test Results.xlsx`.
 
   Folders are created when first written to.
 - **Also write .db files** — off by default. When off, no SQLite files
@@ -84,7 +84,7 @@ D:\Project\
   BH-02\    ...                                  <- one folder per borehole (searched)
   P-145\    P-145 - Boring Log.xlsx, P-145 - GSA1.xlsx, ...
   BH-01.pdf, BH-02.pdf, P-145.pdf, ...          <- merged folder: one merged PDF per borehole
-  Summary of Field and Laboratory Test Results.csv
+  Summary of Field and Laboratory Test Results.xlsx
   Soil Data\                                    <- output folder: individual PDFs, working CSVs, (.db)
 ```
 
@@ -97,7 +97,7 @@ Headless run (also honours the include and output options):
 SoilDBBuilder.exe --cli                          # build all tests -> .\Soil Data
 SoilDBBuilder.exe --cli --include NMC,GSA        # build only NMC + GSA
 SoilDBBuilder.exe --cli --out "D:\results"       # custom output folder
-SoilDBBuilder.exe --cli --merged-out "D:\final"  # custom merged folder (BH-X.pdf, summary CSV)
+SoilDBBuilder.exe --cli --merged-out "D:\final"  # custom merged folder (BH-X.pdf, summary workbook)
 SoilDBBuilder.exe --cli --db                     # also write the SQLite .db files
 SoilDBBuilder.exe --cli --export-pdf             # export PDFs only (no build)
 SoilDBBuilder.exe --cli --export-pdf --boreholes BH-01,BH-07   # only these boreholes
@@ -108,7 +108,7 @@ SoilDBBuilder.exe --cli --apply-csv              # push edited CSV back into GSA
 SoilDBBuilder.exe --cli --apply-csv --dry-run    # preview only (writes nothing)
 SoilDBBuilder.exe --cli --apply-csv --show all   # list every cell, not just changes
 SoilDBBuilder.exe --cli --boring-log             # extract the boring-log SPT N-values only
-SoilDBBuilder.exe --cli --merge-gsa              # merge GSA + boring logs (summary CSV)
+SoilDBBuilder.exe --cli --merge-gsa              # merge GSA + boring logs (summary workbook)
 ```
 
 ## PDF export
@@ -369,19 +369,20 @@ with the same file names (originals are never touched).
 | Choice | Reads | Use when |
 |---|---|---|
 | *plain build* (default) | `soil_samples_by_depth.csv` | pushing the NMC / LLPL lab values into GSA — this is the one that actually **changes** GSA, because it merges workbooks whose values GSA may not hold |
-| *merged build* | `Summary of Field and Laboratory Test Results.csv` (merged folder) | pushing **edits you made in the merged file**. Its `nmc_pct` / `ll` / `pl` / `pi` / `uscs` / `description` come *from* GSA, so an unedited merged CSV writes nothing — it is only useful once you change something |
+| *merged build* | the *Summary* sheet of `Summary of Field and Laboratory Test Results.xlsx` (merged folder) | pushing **edits you made in the merged workbook**. Its NMC / LL / PL / PI / USCS / description come *from* GSA, so an unedited workbook writes nothing — it is only useful once you change something. A cell the merge left blank because GSA shows an Excel error there is not cleared |
 
 Both files carry every writable column, so neither needs converting; the import
 matches samples by `borehole_id` + `sample_code` and ignores any row that has no
-matching GSA index entry (so the merged CSV's `cs-*`, `uds-*` and boring-log-only
-samples are simply skipped — rows are never added). On the CLI, point `--csv` at
-either file.
+matching GSA index entry (so the merged workbook's `cs-*`, `uds-*` and boring-log-only
+samples are simply skipped — rows are never added). The workbook's headers
+(`Borehole`, `NMC (%)`, ...) stand for the CSV's column names. On the CLI, point
+`--csv` at either file.
 
 Workflow:
 
 1. **Build Database** → produces `soil_samples_by_depth.csv` and `cell_map.csv` in
-   the output folder (or **Merge Boring Log with GSA** → the summary CSV in the
-   merged folder).
+   the output folder (or **Merge Boring Log with GSA** → the summary workbook in
+   the merged folder).
 2. Edit the CSV. The writable columns are:
 
    | CSV column | GSA `GRAPH` cell |
@@ -517,7 +518,7 @@ FROM v_boring_log WHERE borehole_id = 'BH-01' AND n_raw IS NOT NULL;
 ## Merged build: GSA + boring log
 
 **`Merge Boring Log with GSA`** (or `--cli --merge-gsa`) is a third, separate product:
-`Summary of Field and Laboratory Test Results.csv` in the merged folder (+ `merged_soil_investigation.db` in the output folder
+`Summary of Field and Laboratory Test Results.xlsx` in the merged folder (+ `merged_soil_investigation.db` in the output folder
 with _Also write .db files_). It reads the **GSA
 workbooks and the boring logs, and nothing else** — no NMC / LLPL workbooks.
 
@@ -579,8 +580,9 @@ main_classification, recovery_pct, rqd_pct,
 notes
 ```
 
-29 columns, and **the summary CSV and `SELECT * FROM v_merged` are in exactly this
-order**.
+29 columns, and **the workbook's *Summary* sheet and `SELECT * FROM v_merged` are in
+exactly this order** (the sheet with readable headers, then an NMC / LLPL / GSA test
+column each).
 
 So the SPT block (`test_depth`, `n_raw`, `n_corrected`, `consistency`) sits together
 near the top, and `USCS` + `description` follow `pi`. `recovery_pct` / `rqd_pct` /
@@ -612,6 +614,44 @@ Because GSA's index table currently carries `LL` for only a handful of rows, a m
 database built from unfilled templates will show blank `ll`/`pl`/`pi`. That is a
 data-entry state, not a parser gap: fill the index property table and the values are
 extracted.
+
+
+### The merged workbook
+
+`Summary of Field and Laboratory Test Results.xlsx` has two sheets:
+
+- **Summary** — one row per sample (the columns below, with readable headers),
+  frozen at the sample column and filterable. The last three columns, **NMC test**,
+  **LLPL test** and **GSA test**, hold `1` when the sample had that test and `0`
+  when not; change one to correct the count. A sample counts as tested for
+  - **NMC** when it has a water content,
+  - **LLPL** when it has a liquid or plastic limit, or `NP` (tested and found
+    non-plastic) — `insufficient sample`, `no recovery` and `-` do not count,
+  - **GSA** when it has a gravel, sand or fines percentage.
+
+  UDS samples count with their own MC / LL / PL from the boring log.
+- **Test Count & Cost** — worked out by Excel from the Summary sheet:
+  - *Tests per borehole*: samples, NMC, LLPL and GSA tests per borehole, and the
+    total.
+  - *Weighing factors*: for each test, the actual tests (the total above), the
+    **target tests** and the **weighing factor**, giving the actual cost (actual
+    tests × factor × cost per weighted unit), the target cost, the difference and
+    actual / target. With **Cost per weighted unit** at 1, the weighing factor is
+    the cost of one test; or give relative weights (e.g. NMC 1, LLPL 2, GSA 3)
+    and the cost of one weighted unit.
+
+  The yellow cells — target tests, weighing factors, cost per weighted unit — are
+  yours to fill in. **They are kept when the merge is run again**; the counts are
+  worked out afresh. Close the workbook in Excel before merging again.
+
+The report ends with the test count:
+
+```
+=== Test count ===
+  NMC   9
+  LLPL  9
+  GSA   7
+```
 
 ## Report layout (aligned columns)
 

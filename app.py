@@ -26,17 +26,19 @@ In the GUI the **Boring Log** tab has two independent actions:
 * **Extract Boring Log N-Values** — reads only `BH-X - Boring Log.xlsx` and writes
   `boring_log_samples.csv` + `boring_log.db`.
 * **Merge Boring Log with GSA** — merges the GSA workbooks with the boring logs and
-  writes `Summary of Field and Laboratory Test Results.csv` to the merged folder
-  (+ `merged_soil_investigation.db` to the output folder with --db).
+  writes `Summary of Field and Laboratory Test Results.xlsx` to the merged folder:
+  the summary table, the NMC / LLPL / GSA test count per borehole, and weighing
+  factors for the actual vs target test cost (+ `merged_soil_investigation.db` to
+  the output folder with --db).
 
 Run --cli --boring-log -> extracts the SPT N-values from 'BH-X - Boring Log.xlsx'
                        into boring_log_samples.csv + boring_log.db (separate
                        from the NMC/LLPL/GSA database).
 Run --cli --merge-gsa  -> merges the GSA workbooks with the boring logs into
-                       'Summary of Field and Laboratory Test Results.csv'.
+                       'Summary of Field and Laboratory Test Results.xlsx'.
 
 Outputs are written to the output folder (default '<exe folder>/Soil Data'), except
-the merged results - the 'BH-X.pdf' files and the summary CSV - which go to the
+the merged results - the 'BH-X.pdf' files and the summary workbook - which go to the
 merged folder (default: the exe's own folder, next to the borehole folders).
 """
 
@@ -938,7 +940,7 @@ def _gui():
             # inactive tab can never be hiding a stale folder.
             #   Search  - where the workbooks are (and one level of subfolders)
             #   Output  - working files: individual PDFs, CSVs, optional .db
-            #   Merged  - the merged results: BH-X.pdf and the summary CSV,
+            #   Merged  - the merged results: BH-X.pdf and the summary workbook,
             #             by default next to the exe, outside the borehole folders
             # ------------------------------------------------------------------
             top = ttk.Frame(root, padding=(12, 10, 12, 2))
@@ -1072,7 +1074,7 @@ def _gui():
                       font=("Segoe UI", 9, "bold")).pack(anchor="w")
             ttk.Label(tab,
                       text="GSA + the boring log \u2192 '%s' in the merged folder"
-                           % bd.OUT_MERGED_CSV,
+                           % bd.OUT_MERGED_XLSX,
                       foreground="#555", wraplength=WRAP,
                       justify="left").pack(anchor="w", pady=(0, 2))
             ttk.Label(tab,
@@ -1096,7 +1098,7 @@ def _gui():
                       foreground="#555").pack(anchor="w", pady=(0, 8))
             csvrow = ttk.Frame(tab)
             csvrow.pack(anchor="w", pady=(0, 2))
-            ttk.Label(csvrow, text="CSV source:").pack(side="left")
+            ttk.Label(csvrow, text="Source:").pack(side="left")
             self.csv_src_var = tk.StringVar(value="plain")
             ttk.Radiobutton(csvrow, text="plain build",
                             value="plain", variable=self.csv_src_var).pack(side="left", padx=(8, 0))
@@ -1104,8 +1106,8 @@ def _gui():
                             value="merged", variable=self.csv_src_var).pack(side="left", padx=(8, 0))
             ttk.Label(tab,
                       text="plain: soil_samples_by_depth.csv fills GSA blanks from the "
-                           "NMC/LLPL workbooks (real changes).\nmerged: the summary CSV in "
-                           "the merged folder matches GSA, so it only writes cells you edited.",
+                           "NMC/LLPL workbooks (real changes).\nmerged: the Summary sheet of the "
+                           "merged workbook matches GSA, so it only writes cells you edited.",
                       foreground="#555", wraplength=WRAP,
                       justify="left").pack(anchor="w", padx=(8, 0), pady=(0, 8))
             applyrow = ttk.Frame(tab)
@@ -1401,7 +1403,7 @@ def _gui():
         def _apply_csv_path(self):
             """Which CSV the import reads. None = the plain build's own CSV."""
             if self.csv_src_var.get() == "merged":
-                return os.path.join(self._merged_dir(), bd.OUT_MERGED_CSV)
+                return os.path.join(self._merged_dir(), bd.OUT_MERGED_XLSX)
             return None
 
         def _apply_worker(self):
