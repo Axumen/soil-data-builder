@@ -5,7 +5,7 @@ What changed in each released version of SoilDBBuilder. The version is set in
 `SoilDBBuilder-v<version>.exe`. The running version shows in the window title,
 in the first line of every report file, and in the exe's Properties > Details.
 
-## Unreleased
+## 1.4.2 (2026-12-15)
 
 ### Fixed
 - **LL / PL / PI in the merged workbook are written the same way every time**, so
