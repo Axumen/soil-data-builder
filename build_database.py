@@ -3234,6 +3234,18 @@ def build_merged(base_dir=None, out_dir=None, write_db=False, merged_dir=None):
             if m["pi"] is None and isinstance(m["ll"], (int, float)) \
                     and isinstance(m["pl"], (int, float)):
                 m["pi"] = round(m["ll"] - m["pl"], 2)
+        # 'visual description only': the soil was not tested, so a 0 the template
+        # put in PL / PI is no result - left blank, so it does not pull an average
+        # down. A real (non-zero) number is kept.
+        if is_visual_only(m):
+            zeros = [f for f in ("pl", "pi") if isinstance(m[f], (int, float))
+                     and not isinstance(m[f], bool) and m[f] == 0]
+            for f in zeros:
+                m[f] = None
+            if zeros:
+                note = ("%s 0 left blank: visual description only"
+                        % " and ".join(f.upper() for f in zeros))
+                m["notes"] = "; ".join(x for x in (m.get("notes"), note) if x)
         # Consistency is DERIVED here, not read from the drawn log: in the merge GSA
         # is the sole source of the description/classification, so the log's own
         # consistency is not available. SS (and UDS, if it ever carries an N-value)
@@ -3701,6 +3713,16 @@ def apply_csv_to_gsa_data(base_dir=None, out_dir=None, csv_path=None, dry_run=Fa
                     entry["lines"].append(("unchanged", dict(
                         code=code, field=field, cell=cell, old=_disp(old),
                         new=_disp(old), note=_join_note("Excel error, left as it is", note))))
+                elif action == "clear" and field in ("pl", "pi") and is_visual_only(crow) \
+                        and isinstance(old, (int, float)) and not isinstance(old, bool) \
+                        and old == 0:
+                    # the merge blanks the template's 0 on a visual-description-only
+                    # row; the GSA sheet keeps its own 0 (or formula)
+                    per["unchanged"] += 1
+                    entry["lines"].append(("unchanged", dict(
+                        code=code, field=field, cell=cell, old=_disp(old),
+                        new=_disp(old),
+                        note=_join_note("visual description only, 0 left as it is", note))))
                 elif action == "clear":
                     if old is not None:
                         writes.append(dict(sheet=rr["sheet"], cell=cell, action="clear"))

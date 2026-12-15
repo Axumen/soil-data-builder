@@ -5,6 +5,14 @@ What changed in each released version of SoilDBBuilder. The version is set in
 `SoilDBBuilder-v<version>.exe`. The running version shows in the window title,
 in the first line of every report file, and in the exe's Properties > Details.
 
+## Unreleased
+
+### Fixed
+- **PL and PI showed 0 on `visual description only` samples** in the merged
+  workbook's Summary sheet, pulling PL / PI averages down. A 0 in PL or PI on such
+  a row is now left blank, with a note in the Notes column; a non-zero value is
+  kept. Import → GSA leaves the GSA workbook's 0 as it is.
+
 ## 1.4.0 (2026-12-15)
 
 ### Changed

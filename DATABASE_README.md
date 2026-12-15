@@ -632,7 +632,11 @@ extracted.
   A sample whose **LL column says `visual description only`** (any case, or split
   over LL / PL / PI) was described by eye, not tested: it counts as **0 for NMC,
   LLPL and GSA**, even if a water content or gradation is also on its row. The
-  report says how many such samples there were.
+  report says how many such samples there were. On such a row a **0 in PL or PI**
+  (the template's, not a result) is **left blank** in the Summary sheet, so it does
+  not pull an average down, and the Notes column says so (`PL and PI 0 left
+  blank: visual description only`); a non-zero PL or PI is kept. Import → GSA
+  leaves that 0 in the GSA workbook as it is.
 
   UDS samples count with their own MC / LL / PL from the boring log.
 - **Test Count & Cost** — worked out by Excel from the Summary sheet:
