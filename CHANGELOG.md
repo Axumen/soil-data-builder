@@ -5,6 +5,16 @@ What changed in each released version of SoilDBBuilder. The version is set in
 `SoilDBBuilder-v<version>.exe`. The running version shows in the window title,
 in the first line of every report file, and in the exe's Properties > Details.
 
+## Unreleased
+
+### Fixed
+- **LL / PL / PI in the merged workbook are written the same way every time**, so
+  no stray 0 pulls an average down: LL and PL both `-` → PI `-`; LL and PL both
+  `NP` → PI `NP`; `No Recovery`, `Insufficient Sample`, `No Penetration` or
+  `Visual Description Only` → the phrase in LL, PL and PI blank (not 0). The
+  Notes column says what was changed. Import → GSA leaves the GSA sheet's own
+  PL / PI cells as they are.
+
 ## 1.4.1 (2026-12-15)
 
 ### Fixed

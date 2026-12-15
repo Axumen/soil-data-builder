@@ -632,11 +632,23 @@ extracted.
   A sample whose **LL column says `visual description only`** (any case, or split
   over LL / PL / PI) was described by eye, not tested: it counts as **0 for NMC,
   LLPL and GSA**, even if a water content or gradation is also on its row. The
-  report says how many such samples there were. On such a row a **0 in PL or PI**
-  (the template's, not a result) is **left blank** in the Summary sheet, so it does
-  not pull an average down, and the Notes column says so (`PL and PI 0 left
-  blank: visual description only`); a non-zero PL or PI is kept. Import → GSA
-  leaves that 0 in the GSA workbook as it is.
+  report says how many such samples there were.
+
+  **LL / PL / PI are written the same way every time**, so no stray 0 pulls an
+  average down:
+
+  | In the GSA sheet (LL / PL / PI) | In the Summary sheet |
+  |---|---|
+  | `-` / `-` / anything | `-` / `-` / `-` |
+  | `NP` / `NP` / anything | `NP` / `NP` / `NP` |
+  | `No Recovery`, `Insufficient Sample`, `No Penetration` or `Visual Description Only` in any of the three (no LL number) | the phrase in **LL**; PL and PI **blank** (not 0) |
+  | numbers | as they are (a tested PI of 0 stays 0) |
+
+  The Notes column says what was changed (`PI 0 written as '-': LL and PL are
+  '-'`, `PL and PI 0 left blank: no recovery`, `PL 18 left blank: insufficient
+  sample`). Import → GSA does not write these back over the GSA sheet's own PL /
+  PI cells (a 0 or a formula there is left as it is); a phrase that sat in PL is
+  moved to LL.
 
   UDS samples count with their own MC / LL / PL from the boring log.
 - **Test Count & Cost** — worked out by Excel from the Summary sheet:

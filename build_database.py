@@ -2881,6 +2881,75 @@ def is_visual_only(m):
                for k in ("ll", "pl", "pi"))
 
 
+def _llpl_phrase(v):
+    """The _LLPL_PHRASES phrase `v` is ('No Recovery' -> 'no recovery'), else None."""
+    if isinstance(v, str):
+        key = " ".join(v.split()).lower()
+        if key in _LLPL_PHRASES:
+            return key
+    return None
+
+
+def _is_num(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def _tidy_atterberg(m):
+    """Write a merged sample's LL / PL / PI the same way every time, so the Summary
+    sheet holds no stray 0 that would pull an average down. In place; returns
+    notes for the Notes column.
+
+    - LL and PL both '-' (not tested): PI '-' as well.
+    - LL and PL both 'NP' (non-plastic): PI 'NP' as well.
+    - 'insufficient sample', 'no recovery', 'no penetration' or 'visual description
+      only' in any of the three (and no LL number): the phrase goes in LL and PL /
+      PI are left blank - a 0, '-' or other value there is no result.
+    """
+    notes = []
+    ll, pl, pi = m.get("ll"), m.get("pl"), m.get("pi")
+    for mark in ("-", "NP"):
+        if ll == mark and pl == mark and pi != mark:
+            if pi is not None:
+                notes.append("PI %s written as %r: LL and PL are %r"
+                             % (_cell_text(pi), mark, mark))
+            m["pi"] = mark
+            return notes
+    if _is_num(ll):
+        return notes
+    where = next((f for f in ("ll", "pl", "pi") if _llpl_phrase(m.get(f))), None)
+    if where is None:
+        return notes
+    phrase = m[where]
+    gone = [(f, m[f]) for f in ("ll", "pl", "pi")
+            if f != where and m.get(f) is not None]
+    m["ll"], m["pl"], m["pi"] = phrase, None, None
+    if where != "ll":
+        notes.append("%r moved from %s to LL" % (phrase, where.upper()))
+    zeros = [f.upper() for f, v in gone if _is_num(v) and v == 0]
+    if zeros:
+        notes.append("%s 0 left blank: %s" % (" and ".join(zeros), _llpl_phrase(phrase)))
+    others = ["%s %s" % (f.upper(), _cell_text(v)) for f, v in gone
+              if not (_is_num(v) and v == 0)]
+    if others:
+        notes.append("%s left blank: %s" % (", ".join(others), _llpl_phrase(phrase)))
+    return notes
+
+
+def _tidied_cell(row, field, old):
+    """True when the merged row's `field` was set by _tidy_atterberg rather than
+    read from the GSA sheet, so an import leaves the sheet's `old` value alone. A
+    split phrase's part ('Description' in PL) is not: that is cleared as before."""
+    if field not in ("pl", "pi"):
+        return False
+    if isinstance(old, str) and old.strip() and \
+            all(w in _LLPL_WORDS for w in old.lower().split()):
+        return False
+    ll, pl = row.get("ll"), row.get("pl")
+    if field == "pi" and ll == pl and ll in ("-", "NP"):
+        return old != ll
+    return _llpl_phrase(ll) is not None and old is not None
+
+
 def merged_test_flags(m):
     """{test: True/False} - which of COST_TESTS a merged sample had.
 
@@ -3234,18 +3303,9 @@ def build_merged(base_dir=None, out_dir=None, write_db=False, merged_dir=None):
             if m["pi"] is None and isinstance(m["ll"], (int, float)) \
                     and isinstance(m["pl"], (int, float)):
                 m["pi"] = round(m["ll"] - m["pl"], 2)
-        # 'visual description only': the soil was not tested, so a 0 the template
-        # put in PL / PI is no result - left blank, so it does not pull an average
-        # down. A real (non-zero) number is kept.
-        if is_visual_only(m):
-            zeros = [f for f in ("pl", "pi") if isinstance(m[f], (int, float))
-                     and not isinstance(m[f], bool) and m[f] == 0]
-            for f in zeros:
-                m[f] = None
-            if zeros:
-                note = ("%s 0 left blank: visual description only"
-                        % " and ".join(f.upper() for f in zeros))
-                m["notes"] = "; ".join(x for x in (m.get("notes"), note) if x)
+        # LL / PL / PI written the same way every time (see _tidy_atterberg)
+        for note in _tidy_atterberg(m):
+            m["notes"] = "; ".join(x for x in (m.get("notes"), note) if x)
         # Consistency is DERIVED here, not read from the drawn log: in the merge GSA
         # is the sole source of the description/classification, so the log's own
         # consistency is not available. SS (and UDS, if it ever carries an N-value)
@@ -3713,16 +3773,15 @@ def apply_csv_to_gsa_data(base_dir=None, out_dir=None, csv_path=None, dry_run=Fa
                     entry["lines"].append(("unchanged", dict(
                         code=code, field=field, cell=cell, old=_disp(old),
                         new=_disp(old), note=_join_note("Excel error, left as it is", note))))
-                elif action == "clear" and field in ("pl", "pi") and is_visual_only(crow) \
-                        and isinstance(old, (int, float)) and not isinstance(old, bool) \
-                        and old == 0:
-                    # the merge blanks the template's 0 on a visual-description-only
-                    # row; the GSA sheet keeps its own 0 (or formula)
+                elif _tidied_cell(crow, field, old):
+                    # the merge writes LL / PL / PI the same way every time (a PI of
+                    # '-' / 'NP', PL / PI blank after a phrase); the GSA sheet keeps
+                    # its own value or formula there
                     per["unchanged"] += 1
                     entry["lines"].append(("unchanged", dict(
                         code=code, field=field, cell=cell, old=_disp(old),
                         new=_disp(old),
-                        note=_join_note("visual description only, 0 left as it is", note))))
+                        note=_join_note("LL is %s, left as it is" % crow.get("ll"), note))))
                 elif action == "clear":
                     if old is not None:
                         writes.append(dict(sheet=rr["sheet"], cell=cell, action="clear"))
